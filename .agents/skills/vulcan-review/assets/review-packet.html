@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Vulcan review — LABEL</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.55;
+      --bg: #f4f6f9; --card: #fff; --fg: #172033; --muted: #465369; --line: #c8d1df; --th: #edf1f6;
+      --pass: #1a7f37; --fail: #cf222e; --blocked: #9a6700; --link: #174b92; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --muted: #9da7b3; --line: #30363d;
+        --th: #1f2630; --pass: #3fb950; --fail: #f85149; --blocked: #d29922; --link: #79c0ff; }
+    }
+    body { max-width: 76rem; margin: auto; padding: 1.5rem; background: var(--bg); color: var(--fg); }
+    header, section { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: 1.25rem; margin-bottom: 1rem; }
+    header { border-top: .4rem solid var(--blocked); }
+    header.pass { border-top-color: var(--pass); } header.fail { border-top-color: var(--fail); }
+    h1 { margin-top: 0; font-size: 1.7rem; } h2 { font-size: 1.2rem; }
+    a { color: var(--link); }
+    code, pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+    pre { background: var(--th); padding: .75rem; border-radius: .35rem; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .95rem; }
+    th, td { padding: .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: var(--th); }
+    img, video, svg { max-width: 100%; height: auto; }
+    figcaption, .secondary { color: var(--muted); }
+    .v { font-weight: 700; padding: 0 .4rem; border-radius: .25rem; color: #fff; }
+    .v.PASS { background: var(--pass); } .v.FAIL { background: var(--fail); } .v.BLOCKED { background: var(--blocked); }
+    details > summary { cursor: pointer; font-weight: 600; }
+    @media print { body { background: #fff; color: #000; } section { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <!-- Replace every TODO. Delete sections' guidance text. Escape untrusted text. -->
+  <header class="fail">
+    <h1>Vulcan review — TODO label</h1>
+    <p><strong>Convoy verdict:</strong> <span class="v BLOCKED">BLOCKED</span> TODO scope</p>
+    <div class="table-scroll"><table>
+      <caption>Per-story verdicts (bottom → top)</caption>
+      <thead><tr><th>#</th><th>PR</th><th>Story</th><th>Verdict</th><th>One-line reason</th></tr></thead>
+      <tbody><!-- rows --></tbody>
+    </table></div>
+    <p><strong>Top blockers:</strong> TODO (≤3, with owning story)</p>
+    <p><strong>Decision needed:</strong> TODO</p>
+    <p class="secondary"><strong>Candidate:</strong> TODO top + test SHAs · <strong>Remote:</strong> TODO</p>
+  </header>
+  <main>
+    <section aria-labelledby="evidence"><h2 id="evidence">Strategy and evidence</h2>
+      <p>TODO strategy, browser requirement, runtime source binding.</p>
+      <div class="table-scroll"><table>
+        <thead><tr><th>ID</th><th>Story / AC / finding</th><th>Assertion</th><th>Revision</th><th>Result</th><th>Artifact</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <!-- <figure><img src="media/S-1.png" alt="…"><figcaption>S-1 — AC-2: … ✅</figcaption></figure> -->
+    </section>
+    <section aria-labelledby="map"><h2 id="map">Convoy map and whole-convoy checks</h2></section>
+    <section aria-labelledby="findings"><h2 id="findings">Findings and comment rec matrix</h2></section>
+    <section aria-labelledby="verification"><h2 id="verification">Local fixes and verification log</h2></section>
+    <section aria-labelledby="follow-ups"><h2 id="follow-ups">Follow-ups and merge order</h2></section>
+    <section aria-labelledby="metadata" class="secondary"><h2 id="metadata">Metadata</h2></section>
+    <section aria-labelledby="callouts"><h2 id="callouts">Human reviewer callouts (non-blocking)</h2></section>
+  </main>
+</body>
+</html>
