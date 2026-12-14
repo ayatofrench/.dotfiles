@@ -13,8 +13,6 @@
       path: config.nix
     ~/.local/bin/scripts:
       path: scripts/
-    ~/.Xresources:
-      path: .Xresources
     ~/.config/doom:
     ~/wallpapers:
     ~/.config/fish/fish_variables:

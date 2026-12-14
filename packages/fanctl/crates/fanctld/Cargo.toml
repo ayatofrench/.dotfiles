@@ -1,0 +1,12 @@
+[package]
+name = "fanctld"
+description = "GPU fan control daemon for fanctl (NVML backend, mock backend, Unix-socket RPC server)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fanctl-core.workspace = true
+serde_json.workspace = true
+libloading.workspace = true
+libc.workspace = true

@@ -1,0 +1,4 @@
+[toolchain]
+# Rune (pinned rev bb122fe2c4e6ba3bfa072f0af42bd83bff4e9ce8) requires Rust 1.99.1,
+# matching Rune's own rust-toolchain.toml.
+channel = "1.99.1"

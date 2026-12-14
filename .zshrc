@@ -69,13 +69,10 @@ alias vim="nvim"
 # export PATH="$HOME/.cargo/bin:$PATH"
 
 ## Autocomplete
-# append completions to fpath
-fpath=(${ASDF_DIR}/completions $fpath)
 # initialise completions with ZSH's compinit
 autoload -Uz compinit && compinit
 
 export PATH="$PATH:/usr/local/bin"
-export PATH="${ASDF_DATA_DIR:-$HOME/.asdf}/shims:$PATH"
 
 # AMN's Zscaler proxy re-signs TLS. Node does not read the macOS keychain, so give it the root CA.
 # Apps that read `zsh -ilc` (T3 Code) pass this on to Node tools such as pi.
@@ -89,10 +86,6 @@ if [ -x /opt/homebrew/bin/mise ]; then
   eval "$(/opt/homebrew/bin/mise activate zsh --shims)"
 fi
 
-eval "$(direnv hook zsh)"
-
-# . "$HOME/.asdf/asdf.sh"
-#. $(dirname $(dirname $(readlink -f $(which asdf))))/share/asdf-vm/asdf.sh
-
-#eval "$(opam env)"
-#eval "$(direnv hook zsh)"
+if command -v direnv >/dev/null 2>&1; then
+  eval "$(direnv hook zsh)"
+fi
