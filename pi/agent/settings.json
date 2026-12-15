@@ -1,13 +1,14 @@
 {
-  "lastChangelogVersion": "1.3.0",
-  "defaultProvider": "github-copilot",
-  "defaultModel": "gpt-6-astra",
+  "lastChangelogVersion": "1.9.1",
+  "defaultProvider": "pi-claude-cli",
+  "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "medium",
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "packages": [
     "npm:@plannotator/pi-extension",
     "npm:@ff-labs/pi-fff",
-    "./vendor/pi-subagent"
+    "./vendor/pi-subagent",
+    "git:github.com/dmmulroy/pi-claude-cli@31e02ea41081b99a6e2f1903eec6c53abad82103"
   ],
   "extensions": [
     "-extensions/subagent/index.ts",
@@ -19,11 +20,37 @@
   "tuiMode": "fullscreen",
   "transport": "websocket",
   "compaction": {
-    "enabled": true
+    "enabled": true,
+    "modelOverrides": {
+      "pi-claude-cli/claude-opus-5-5": {
+        "reserveTokens": 600000
+      },
+      "pi-claude-cli/claude-opus-4-7": {
+        "reserveTokens": 600000
+      },
+      "pi-claude-cli/claude-sonnet-5-5": {
+        "reserveTokens": 600000
+      },
+      "pi-claude-cli/claude-sonnet-5": {
+        "reserveTokens": 600000
+      },
+      "pi-claude-cli/claude-sonnet-4-6": {
+        "reserveTokens": 600000
+      },
+      "pi-claude-cli/claude-haiku-5-5": {
+        "reserveTokens": 600000
+      }
+    }
   },
-  "showCacheMissNotices": true,
   "collapseChangelog": true,
   "quietStartup": true,
   "cacheWarming": "streaming",
-  "deviceId": "d84cb6e6-0597-41b5-ac4f-f1cdd5476fb2"
+  "deviceId": "d84cb6e6-0597-41b5-ac4f-f1cdd5476fb2",
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  },
+  "radiusIntroShown": true
 }

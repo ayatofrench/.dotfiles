@@ -1,0 +1,46 @@
+#+title: Autolith project adaptations
+
+* Purpose
+
+This voluntary file records reusable ways Autolith adapts itself to this
+project. It supplements AGENTS.md and never overrides repository policy, user
+instructions, or capability boundaries. It contains documentation, not
+executable Lisp.
+
+* Project profile
+
+Record project-specific tools, workflows, and recurring friction only when they
+matter to future work.
+
+* Active adaptations
+
+For each adaptation, record its problem, behavior, scope and location,
+verification, and removal condition. State whether it is tracked project work,
+a user-local init.lisp change, or a private image commit.
+
+* Candidates
+
+** Claude Code CLI provider (active)
+
+Problem: Autolith's only Anthropic route is pay-per-token with `ANTHROPIC_API_KEY`;
+the user's Claude subscription is reachable only through the official `claude`
+executable.
+
+Behavior: provider `claude-cli` manages persistent bidirectional `claude -p
+--input-format stream-json --output-format stream-json --include-partial-messages`
+processes pooled per conversation. Autolith's system prompt replaces Claude
+Code's; native tools and settings are disabled (`--tools ""`,
+`--strict-mcp-config`, `--setting-sources ""`, `--no-session-persistence`);
+Autolith's tools are exposed through an in-band SDK MCP server (`custom-tools`)
+with held `tools/call` handoff across turns so Autolith executes tools natively
+while keeping the CLI's prompt cache warm. Fresh processes import history
+structurally (`shouldQuery: false` + assistant replay lines) with flat-text
+fallback. Dynamic model discovery uses the zero-token `initialize` handshake,
+and `rate_limit_event` populates Autolith's rate-limit status and guards against
+unintended overage usage credits.
+
+Scope: `autolith/claude-cli/plugin.lisp` (this repository), loaded from the
+user's `~/.config/autolith/init.lisp`.
+
+Removal: delete the load line from `~/.config/autolith/init.lisp`, then the
+plugin directory, if Autolith gains a native Claude subscription transport.

@@ -6,6 +6,8 @@
 - clean: ['~']
 
 - link:
+    ~/.config/rex/init.lua:
+      path: rex/init.lua
     ~/.config/nvim:
     ~/.config/nixpkgs/config.nix:
       path: config.nix

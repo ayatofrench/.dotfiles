@@ -1,4 +1,6 @@
-import { createRexSession, rexSessionRunning, killRexSession } from "./rex.ts";
+import { createRexTab, closeRexTab, rexWindows } from "./rex.ts";
+import { createHash } from "node:crypto";
+import { mkdir, rmdir } from "node:fs/promises";
 import {
 	accessSync,
 	constants,
@@ -23,6 +25,7 @@ export interface RunMetadata {
 	parentSessionFile?: string | undefined;
 	childSessionId?: string | undefined;
 	rexSession: string;
+	rexWindow?: string | undefined;
 	runDir: string;
 	sessionFile: string;
 	cwd: string;
@@ -34,6 +37,8 @@ export interface RunMetadata {
 	/** Set by the parent when it stops the child on quit or session switch; the child is relaunched on resume. */
 	suspended?: boolean | undefined;
 	state: RunState;
+	/** Current tool names only. Never store tool arguments or streamed text here. */
+	activity?: string | undefined;
 	hasStarted: boolean;
 	createdAt: string;
 	updatedAt: string;
@@ -124,6 +129,7 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			!isOptionalString(value.parentSessionFile) ||
 			!isOptionalString(value.childSessionId) ||
 			typeof value.rexSession !== "string" ||
+			!isOptionalString(value.rexWindow) ||
 			typeof value.sessionFile !== "string" ||
 			typeof value.runDir !== "string" ||
 			typeof value.cwd !== "string" ||
@@ -133,6 +139,7 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			!isOptionalStringArray(value.launchArgs) ||
 			(value.suspended !== undefined && typeof value.suspended !== "boolean") ||
 			!isRunState(value.state) ||
+			!isOptionalString(value.activity) ||
 			typeof value.hasStarted !== "boolean" ||
 			typeof value.createdAt !== "string" ||
 			typeof value.updatedAt !== "string" ||
@@ -147,6 +154,7 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			parentSessionFile: value.parentSessionFile,
 			childSessionId: value.childSessionId,
 			rexSession: value.rexSession,
+			rexWindow: value.rexWindow,
 			sessionFile: value.sessionFile,
 			runDir: value.runDir,
 			cwd: value.cwd,
@@ -156,6 +164,7 @@ export function readMetadata(runDir: string): RunMetadata | undefined {
 			launchArgs: value.launchArgs,
 			suspended: value.suspended,
 			state: value.state,
+			activity: value.activity,
 			hasStarted: value.hasStarted,
 			createdAt: value.createdAt,
 			updatedAt: value.updatedAt,
@@ -213,67 +222,108 @@ export function removeRunDir(runDir: string): void {
 	});
 }
 
-/** Translate Rex failures at the existing exception-based lifecycle boundary. */
-export function rexSessionExists(session: string): boolean {
-	const result = rexSessionRunning(session);
-	if (!result.ok) throw new Error(result.error.message);
-	return result.value;
+/** A deterministic group label, independent of the terminal hosting the parent. */
+export function runGroup(metadata: RunMetadata): string {
+	const owner = metadata.parentSessionId ?? metadata.handle;
+	return `pi-subagents-${createHash("sha256").update(owner).digest("hex").slice(0, 24)}`;
 }
 
-/** Stop a child without discarding metadata if Rex is unavailable. */
-export function stopRun(metadata: RunMetadata): void {
-	const result = killRexSession(metadata.rexSession);
-	if (!result.ok) throw new Error(result.error.message);
+/** Serialize group creation and last-tab removal across concurrent CLI processes. */
+async function withGroupLock<T>(metadata: RunMetadata, operation: () => Promise<T>): Promise<T> {
+	const lock = join(getRunsDir(), `.${runGroup(metadata)}.lock`);
+	mkdirSync(getRunsDir(), { recursive: true, mode: 0o700 });
+	const deadline = Date.now() + 120_000;
+	for (;;) {
+		try {
+			await mkdir(lock, { mode: 0o700 });
+			break;
+		} catch (error) {
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+			if (Date.now() >= deadline) throw new Error(`Subagent group is locked: ${lock}`);
+			await new Promise<void>((resolve) => setTimeout(resolve, 50));
+		}
+	}
+	try { return await operation(); }
+	finally { await rmdir(lock); }
 }
+
+/** Translate Rex failures at the existing exception-based CLI/lifecycle boundary. */
+export async function rexSessionExists(session: string, window?: string): Promise<boolean> {
+	if (!window) throw new Error("Run has no Rex window ID. Manage this older run with the previous plugin version.");
+	const result = await rexWindows(session);
+	if (!result.ok) throw new Error(result.error.message);
+	return result.value.has(window);
+}
+
+/** Stop only this child, retaining durable metadata on control failure. */
+export async function stopRun(metadata: RunMetadata): Promise<void> {
+	const window = metadata.rexWindow;
+	if (!window) throw new Error("Run has no Rex window ID. Manage this older run with the previous plugin version.");
+	await withGroupLock(metadata, async () => {
+		const result = await closeRexTab({ session: metadata.rexSession, window });
+		if (!result.ok) throw new Error(result.error.message);
+	});
+}
+
+/** Variables the child needs for corporate TLS interception and the Anthropic endpoint. */
+const PASSTHROUGH_ENV = ["NODE_EXTRA_CA_CERTS", "ANTHROPIC_FOUNDRY_BASE_URL"];
 
 /** Start the child Pi process in Rex. `initialArgs` are only passed on first spawn. */
-export function launchRun(metadata: RunMetadata, initialArgs: string[] = []): void {
-	let launcher = "pi";
-	const testLauncher = join(metadata.cwd, "pi-test.sh");
-	try {
-		accessSync(testLauncher, constants.X_OK);
-		launcher = testLauncher;
-	} catch {
-		// Use the installed pi executable.
-	}
-
-	// Rex starts commands in the server environment, not this CLI's environment.
-	const environment = [
-		`PATH=${process.env.PATH ?? ""}`,
-		`PI_CODING_AGENT_DIR=${getAgentDir()}`,
-		`PI_SUBAGENT_RUN_DIR=${metadata.runDir}`,
-	];
-	const result = createRexSession(`pi-subagent-${metadata.handle}`, metadata.cwd, [
-		"/usr/bin/env",
-		...environment,
-		launcher,
-		"--session",
-		metadata.sessionFile,
-		"--provider",
-		metadata.provider,
-		"--model",
-		metadata.model,
-		"--thinking",
-		metadata.thinking,
-		...(metadata.launchArgs ?? []),
-		...initialArgs,
-	]);
-	if (!result.ok) throw new Error(result.error.message);
-	// Merge with the latest child metadata: the bridge can start before rex new returns.
-	try {
-		if (!updateMetadata(metadata.runDir, { rexSession: result.value })) {
-			throw new Error("Subagent metadata disappeared during launch");
+export async function launchRun(metadata: RunMetadata, initialArgs: string[] = []): Promise<void> {
+	await withGroupLock(metadata, async () => {
+		let launcher = "pi";
+		const testLauncher = join(metadata.cwd, "pi-test.sh");
+		try {
+			accessSync(testLauncher, constants.X_OK);
+			launcher = testLauncher;
+		} catch {
+			// Use the installed pi executable.
 		}
-	} catch (error) {
-		killRexSession(result.value);
-		throw error;
-	}
+
+		// Rex starts commands in the server environment, not this CLI's environment.
+		const environment = [
+			`PATH=${process.env.PATH ?? ""}`,
+			`PI_CODING_AGENT_DIR=${getAgentDir()}`,
+			`PI_SUBAGENT_RUN_DIR=${metadata.runDir}`,
+			// Forward TLS trust and endpoint settings that the Rex server does not inherit.
+			// Allowlist only: do not copy credentials or the whole environment.
+			...PASSTHROUGH_ENV.filter((name) => process.env[name]).map((name) => `${name}=${process.env[name]}`),
+		];
+		const label = metadata.name ? `${metadata.name} (${metadata.handle})` : `pi-subagent-${metadata.handle}`;
+		// Persist exact cleanup targets before an uncertain or timed-out create.
+		updateMetadata(metadata.runDir, { rexSession: runGroup(metadata), rexWindow: label });
+		const result = await createRexTab(runGroup(metadata), label, metadata.cwd, [
+			"/usr/bin/env",
+			...environment,
+			launcher,
+			"--session",
+			metadata.sessionFile,
+			"--provider",
+			metadata.provider,
+			"--model",
+			metadata.model,
+			"--thinking",
+			metadata.thinking,
+			...(metadata.launchArgs ?? []),
+			...initialArgs,
+		]);
+		if (!result.ok) throw new Error(result.error.message);
+		// Merge with the latest child metadata: the bridge can start before rex new returns.
+		try {
+			if (!updateMetadata(metadata.runDir, { rexSession: result.value.session, rexWindow: result.value.window })) {
+				throw new Error("Subagent metadata disappeared during launch");
+			}
+		} catch (error) {
+			await closeRexTab(result.value);
+			throw error;
+		}
+	});
 }
 
-export function effectiveRunState(metadata: RunMetadata): RunState {
+export async function effectiveRunState(metadata: RunMetadata): Promise<RunState> {
 	if (
 		(metadata.state === "starting" || metadata.state === "busy" || metadata.state === "idle") &&
-		!rexSessionExists(metadata.rexSession)
+		!(await rexSessionExists(metadata.rexSession, metadata.rexWindow))
 	) {
 		return "exited";
 	}

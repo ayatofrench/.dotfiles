@@ -1,8 +1,4 @@
--- Install with
--- mac: brew install llvm
--- Arch: pacman -S clang
-
----@type vim.lsp.Config
+--@type vim.lsp.config
 return {
 	cmd = {
 		"clangd",

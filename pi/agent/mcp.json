@@ -2,6 +2,12 @@
   "mcpServers": {
     "atlassian": {
       "url": "https://mcp.atlassian.com/v2/mcp"
+    },
+    "radius": {
+      "url": "https://radius.pi.dev/mcp",
+      "auth": {
+        "provider": "radius"
+      }
     }
   }
 }

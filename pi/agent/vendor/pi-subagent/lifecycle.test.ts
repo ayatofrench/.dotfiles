@@ -67,7 +67,7 @@ setInterval(() => {}, 1000);
 			agentDir,
 		);
 		assert.equal(spawned.status, 0, spawned.stderr);
-		assert.match(spawned.stdout, /Attach: rex attach pi-subagent-/);
+		assert.match(spawned.stdout, /Attach: rex window focus window:/);
 		const handles = readdirSync(join(agentDir, "subagents"));
 		assert.equal(handles.length, 1);
 		const handle = handles[0];
@@ -77,12 +77,16 @@ setInterval(() => {}, 1000);
 		const metadata = readMetadata(runDir);
 		assert.ok(metadata);
 		assert.match(metadata.rexSession, /^session:/);
-		assert.equal(effectiveRunState(metadata), "idle");
+		assert.equal(await effectiveRunState(metadata), "idle");
 		const launch = JSON.parse(readFileSync(join(runDir, "launch.json"), "utf8"));
 		assert.equal(launch.agentDir, agentDir);
 		assert.ok(launch.args.includes("Task:\nliteral ' ; $(echo not-a-shell)"));
 		assert.ok(launch.args.includes("--no-extensions"));
-		assert.match(invoke(["status", handle], agentDir).stdout, /idle/);
+		const renamed = invoke(["rename", handle, "Renamed fixture"], agentDir);
+		assert.equal(renamed.status, 0, renamed.stderr);
+		assert.equal(readMetadata(runDir)?.name, "Renamed fixture");
+		assert.equal(readMetadata(runDir)?.rexWindow, metadata.rexWindow);
+		assert.match(invoke(["status", handle], agentDir).stdout, /Renamed fixture.*idle/);
 		const waited = invoke(["wait", handle, "--timeout", "2"], agentDir);
 		assert.equal(waited.status, 0, waited.stderr);
 		assert.match(waited.stdout, /fixture result/);
@@ -94,12 +98,12 @@ setInterval(() => {}, 1000);
 			message: "next task",
 			delivery: "followUp",
 		});
-		stopRun(metadata);
-		assert.equal(effectiveRunState(metadata), "exited");
+		await stopRun(metadata);
+		assert.equal(await effectiveRunState(metadata), "exited");
 		assert.ok(existsSync(metadata.sessionFile));
 		updateMetadata(runDir, { suspended: true, state: "starting" });
 		rmSync(join(runDir, "launch.json"));
-		launchRun(metadata);
+		await launchRun(metadata);
 		for (let attempt = 0; attempt < 100 && !existsSync(join(runDir, "launch.json")); attempt++) await delay(50);
 		const resumed = readMetadata(runDir);
 		assert.ok(resumed);
@@ -122,7 +126,7 @@ setInterval(() => {}, 1000);
 		assert.equal(existsSync(runDir), false);
 	} finally {
 		const remaining = runDir ? readMetadata(runDir) : undefined;
-		if (remaining) stopRun(remaining);
+		if (remaining) await stopRun(remaining);
 		rmSync(root, { recursive: true, force: true });
 	}
 });

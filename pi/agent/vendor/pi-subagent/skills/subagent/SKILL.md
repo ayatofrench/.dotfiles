@@ -5,7 +5,7 @@ description: Spawn and communicate with observable Pi subagents in Rex. Use for 
 
 # Subagent
 
-Use the `subagent` CLI to delegate work to a separate Pi process with its own context and Rex session. Managed subagents cannot spawn nested subagents, and this skill is not loaded into their sessions.
+Use the `subagent` CLI to delegate work to a separate Pi process with its own context and Rex tab. Children of the same parent Pi session share one dedicated Rex session. Managed subagents cannot spawn nested subagents, and this skill is not loaded into their sessions.
 
 ## Spawn
 
@@ -88,6 +88,6 @@ Names are 1–64 characters and need not be unique. Messages use the subagent ex
 subagent stop <handle>
 ```
 
-Explicitly stop every subagent when it is no longer needed; do not leave completed subagents running idle. This terminates the Rex session and removes the run transcript and metadata. Keep an idle subagent alive only when concrete follow-up work is expected, then stop it afterward.
+Explicitly stop every subagent when it is no longer needed; do not leave completed subagents running idle. This closes only the child's Rex tab and removes its transcript and metadata. The shared Rex session is removed after its last child tab closes. Keep an idle subagent alive only when concrete follow-up work is expected, then stop it afterward.
 
-The interactive `/subagent` command lists active subagents spawned by the current Pi session. Inside Rex, selecting one uses the Rex app's session selection action; use Rex's session picker to return to the parent. If multiple app clients are connected, set `REX_CLIENT` to the desired client. Outside Rex, selection suspends the current Pi TUI and runs `rex attach`; detaching returns to the parent Pi.
+The interactive `/subagent` command lists active subagents spawned by the current Pi session. Inside Rex, selecting one focuses the child's tab and selects its shared group in the Rex app. Use Rex's tabs to switch between siblings, and its session picker to return to the parent. If multiple app clients are connected, set `REX_CLIENT` to the desired client. Outside Rex, selection suspends the current Pi TUI and runs `rex attach`; detaching returns to the parent Pi.

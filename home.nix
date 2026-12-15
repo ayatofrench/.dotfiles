@@ -3,11 +3,11 @@
   pkgs,
   lib,
   outputs,
+  inputs,
   ...
 }: let
   inherit (lib) getExe readFile;
-  isDarwin = pkgs.stdenv.isDarwin;
-  isLinux = pkgs.stdenv.isLinux;
+  inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux system;
 in {
   nixpkgs.overlays = [
     outputs.overlays.additions
@@ -28,25 +28,29 @@ in {
       gh
       htop
       jujutsu
-      neofetch
       pipx
       ripgrep
       sqlite
       tree
       watch
       yazi
-      zf
       zoxide
       fish
       hyperfine
       oxlint
       lua-language-server
-      vscode-langservers-extracted
       vtsls
       rustup
-      tinymist
       typst
-      typstyle
+      zls
+      clang-tools
+      jjui
+      vscode-langservers-extracted
+      opam
+
+      # UPSTREAM FLAKES
+      inputs.autolith.packages.${system}.autolith
+      inputs.herdr.packages.${system}.default
 
       # Formatters
       alejandra
@@ -54,7 +58,8 @@ in {
 
       # Fonts
       pkgs.nerd-fonts.jetbrains-mono
-      pkgs.nerd-fonts.caskaydia-mono
+      pkgs.nerd-fonts.iosevka
+      pkgs.nerd-fonts.iosevka-term
       pixelcode
     ]
     ++ (lib.optionals isDarwin [
@@ -69,7 +74,6 @@ in {
       tree-sitter
       valgrind
       xfce.xfce4-terminal
-      vscode-langservers-extracted
 
       # Apps
       asciinema
@@ -86,12 +90,13 @@ in {
       # mullvad-vpn
 
       # Desktop setup
+      bspwm
+      sxhkd
       picom
       rofi
       dmenu
       feh
       polybar
-      fuzzel
     ]);
 
   programs = {
@@ -129,7 +134,7 @@ in {
         }
       ];
       sessionVariables = {ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE = "underline";};
-      initExtra = ''
+      initContent = ''
         alias ls='echo; ${pkgs.eza}/bin/eza'
         ${builtins.readFile ./.zshrc}
       '';
@@ -232,6 +237,7 @@ in {
   fonts.fontconfig.enable = true;
 
   xdg.configFile = {
+    "herdr/config.toml".source = ./herdr/config.toml;
     "ghostty/config".text = builtins.readFile ./ghostty.linux;
     "tmux/tmux.conf".text = builtins.readFile ./tmux/.tmux.conf;
     "bspwm/bspwmrc" = {
@@ -256,6 +262,9 @@ in {
       ${getExe pkgs.starship} init nu > $out
     '';
     "nushell/tmux-sessionizer.nu".text = builtins.readFile ./nushell/tmux-sessionizer.nu;
+    "nushell/rex-sessionizer.nu".text = builtins.readFile ./nushell/rex-sessionizer.nu;
+    "nushell/mise.nu".text = builtins.readFile ./nushell/mise.nu;
+    "nushell/opam.nu".text = readFile ./nushell/opam.nu;
   };
 
   home.sessionVariables = {

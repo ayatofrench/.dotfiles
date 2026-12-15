@@ -64,8 +64,6 @@ if test -d "/opt/homebrew"
 
     # Set Postgres 12
     set -q PATH; or set PATH ''; set -gx PATH "/opt/homebrew/opt/postgresql@12/bin" $PATH;
-
-    source /opt/homebrew/opt/asdf/libexec/asdf.fish
 end
 
 if test -d "$HOME/.modular"
@@ -105,10 +103,6 @@ end
 
 if test -d "$HOME/.local/nvim"
   set -q PATH; or set PATH ''; set -gx PATH "$HOME/.local/nvim/bin" $PATH;
-end
-
-if test -d "$HOME/.asdf/asdf.fish"
-  source ~/.asdf/asdf.fish
 end
 
 if test -d "$HOME/.fly/bin"

@@ -77,6 +77,18 @@ autoload -Uz compinit && compinit
 export PATH="$PATH:/usr/local/bin"
 export PATH="${ASDF_DATA_DIR:-$HOME/.asdf}/shims:$PATH"
 
+# AMN's Zscaler proxy re-signs TLS. Node does not read the macOS keychain, so give it the root CA.
+# Apps that read `zsh -ilc` (T3 Code) pass this on to Node tools such as pi.
+if [ -z "$NODE_EXTRA_CA_CERTS" ] && [ -r "$HOME/.local/share/ca-certificates/zscaler-root-ca.pem" ]; then
+  export NODE_EXTRA_CA_CERTS="$HOME/.local/share/ca-certificates/zscaler-root-ca.pem"
+fi
+
+# mise shims, so shells that apps start (T3 Code reads `zsh -ilc`) find node and other mise tools.
+# Absolute path: such shells may not have Homebrew on PATH yet.
+if [ -x /opt/homebrew/bin/mise ]; then
+  eval "$(/opt/homebrew/bin/mise activate zsh --shims)"
+fi
+
 eval "$(direnv hook zsh)"
 
 # . "$HOME/.asdf/asdf.sh"

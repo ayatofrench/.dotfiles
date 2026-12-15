@@ -1,26 +1,21 @@
 return {
-	"stevearc/conform.nvim",
-	opts = {
-		notify_on_error = false,
-		notify_no_formatters = false,
-		formatters_by_ft = {
-			astro = { "biome" },
-			lua = { "stylua" },
-			javascript = { "oxfmt" },
-			javascriptreact = { "oxfmt" },
-			typescript = { "oxfmt" },
-			typescriptreact = { "oxfmt" },
-			python = { "ruff_format" },
+	{
+		"stevearc/conform.nvim",
+		opts = {
+			formatters_by_ft = {
+				astro = { "biome" },
+				lua = { "stylua" },
+				typescript = { "oxfmt" },
+				typescriptreact = { "oxfmt" },
+				python = { "ruff_format" },
+				c = { "clang-format" },
+				rust = { "rustfmt" },
+			},
+			format_after_save = {
+				timeout_ms = 500,
+				lsp_format = "never",
+				async = true,
+			},
 		},
-		format_on_save = function()
-			if vim.g.minifiles_active then
-				return nil
-			end
-
-			return {}
-		end,
 	},
-	init = function()
-		vim.o.formatexpr = "v:lua.require'conform'.formatexpr()"
-	end,
 }

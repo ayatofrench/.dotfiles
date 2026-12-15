@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { randomBytes } from "node:crypto";
+import { renameRexWindow } from "./rex.ts";
 import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,7 @@ import {
 	readMetadata,
 	removeRunDir,
 	runDisplayName,
+	runGroup,
 	isValidRunName,
 	type InboxMessage,
 	type RunMetadata,
@@ -77,7 +79,7 @@ function generateHandle(): string {
 	fail("Could not allocate a unique subagent handle");
 }
 
-function spawnSubagent(args: string[]): void {
+async function spawnSubagent(args: string[]): Promise<void> {
 	if (process.env.PI_SUBAGENT_RUN_DIR) fail("Nested subagents are disabled");
 	let name: string | undefined;
 	let provider = process.env.PI_PROVIDER;
@@ -177,6 +179,7 @@ function spawnSubagent(args: string[]): void {
 		parentSessionId: process.env.PI_SESSION_ID || undefined,
 		parentSessionFile: process.env.PI_SESSION_FILE || undefined,
 		rexSession,
+		rexWindow: name ? `${name} (${handle})` : `pi-subagent-${handle}`,
 		runDir,
 		sessionFile,
 		cwd,
@@ -189,12 +192,12 @@ function spawnSubagent(args: string[]): void {
 		createdAt: now,
 		updatedAt: now,
 	};
-	writeMetadata(metadata);
+	writeMetadata({ ...metadata, rexSession: runGroup(metadata) });
 
 	const initialArgs = files.map((file) => `@${file}`);
 	if (prompts.length > 0) initialArgs.push(`Task:\n${prompts.join("\n\n")}`);
 	try {
-		launchRun(metadata, initialArgs);
+		await launchRun(metadata, initialArgs);
 	} catch (error) {
 		// A timed-out create may have reached Rex. Keep the label and transcript for cleanup.
 		updateMetadata(runDir, {
@@ -206,27 +209,32 @@ function spawnSubagent(args: string[]): void {
 		);
 	}
 
-	process.stdout.write(`Spawned ${runDisplayName(metadata)}\nState: busy\nAttach: rex attach ${rexSession}\n`);
+	const launched = readMetadata(runDir) ?? metadata;
+	process.stdout.write(`Spawned ${runDisplayName(launched)}\nState: busy\nAttach: rex window focus ${launched.rexWindow} --session ${launched.rexSession} && rex attach ${launched.rexSession}\n`);
 }
 
-function statusSubagent(args: string[]): void {
+async function statusSubagent(args: string[]): Promise<void> {
 	if (args.length !== 1 || args[0] === undefined) usage();
 	const metadata = getRun(args[0]);
 	process.stdout.write(
-		`${runDisplayName(metadata)}: ${effectiveRunState(metadata)} (${metadata.provider}/${metadata.model}, ${metadata.thinking})\nAttach: rex attach ${metadata.rexSession}\n`,
+		`${runDisplayName(metadata)}: ${await effectiveRunState(metadata)} (${metadata.provider}/${metadata.model}, ${metadata.thinking})\nAttach: rex window focus ${metadata.rexWindow} --session ${metadata.rexSession} && rex attach ${metadata.rexSession}\n`,
 	);
 }
 
-function renameSubagent(args: string[]): void {
+async function renameSubagent(args: string[]): Promise<void> {
 	if (args.length !== 2 || args[0] === undefined || args[1] === undefined) usage();
 	const metadata = getRun(args[0]);
 	const name = normalizeRunName(args[1]);
+	if (metadata.rexWindow?.startsWith("window:")) {
+		const renamed = await renameRexWindow(metadata.rexSession, metadata.rexWindow, `${name} (${metadata.handle})`);
+		if (!renamed.ok) fail(renamed.error.message);
+	}
 	const updated = updateMetadata(metadata.runDir, { name });
 	if (!updated) fail(`Could not rename subagent: ${metadata.handle}`);
 	process.stdout.write(`Renamed ${runDisplayName(updated)}\n`);
 }
 
-function sendSubagent(args: string[]): void {
+async function sendSubagent(args: string[]): Promise<void> {
 	const handle = args.shift();
 	if (!handle) usage();
 	let followUp = false;
@@ -239,7 +247,7 @@ function sendSubagent(args: string[]): void {
 	const message = messageParts.join(" ").trim();
 	if (!message) fail("send requires a message");
 	const metadata = getRun(handle);
-	if (!rexSessionExists(metadata.rexSession)) fail(`${handle} is not running`);
+	if (!(await rexSessionExists(metadata.rexSession, metadata.rexWindow))) fail(`${handle} is not running`);
 
 	const queueDir = inboxDir(metadata.runDir);
 	mkdirSync(queueDir, { recursive: true, mode: 0o700 });
@@ -256,7 +264,7 @@ function sendSubagent(args: string[]): void {
 	});
 	renameSync(temporary, target);
 
-	const state = effectiveRunState(metadata);
+	const state = await effectiveRunState(metadata);
 	const verb = followUp && state === "busy" ? "Queued follow-up for" : state === "idle" ? "Prompted" : "Steered";
 	process.stdout.write(`${verb} ${runDisplayName(metadata)}\n`);
 }
@@ -280,7 +288,7 @@ async function waitSubagent(args: string[]): Promise<void> {
 		const pending = existsSync(inboxDir(metadata.runDir))
 			? readdirSync(inboxDir(metadata.runDir)).some((file) => file.endsWith(".json"))
 			: false;
-		const state = effectiveRunState(metadata);
+		const state = await effectiveRunState(metadata);
 		if (state === "error") fail(metadata.error || `${handle} failed`);
 		if (state === "exited") fail(`${handle} exited before finishing`);
 		if (metadata.hasStarted && state === "idle" && !pending) {
@@ -298,14 +306,14 @@ async function waitSubagent(args: string[]): Promise<void> {
 async function stopSubagent(args: string[]): Promise<void> {
 	if (args.length !== 1 || args[0] === undefined) usage();
 	const metadata = getRun(args[0]);
-	const wasRunning = rexSessionExists(metadata.rexSession);
-	stopRun(metadata);
+	const wasRunning = await rexSessionExists(metadata.rexSession, metadata.rexWindow);
+	await stopRun(metadata);
 	if (wasRunning) await waitForRunShutdown(metadata.runDir);
 	removeRunDir(metadata.runDir);
 	process.stdout.write(`Stopped ${runDisplayName(metadata)}\n`);
 }
 
-function listSubagents(args: string[]): void {
+async function listSubagents(args: string[]): Promise<void> {
 	if (args.length !== 0) usage();
 	const runs = listRuns(process.env.PI_SESSION_ID || undefined);
 	if (runs.length === 0) {
@@ -314,7 +322,7 @@ function listSubagents(args: string[]): void {
 	}
 	for (const metadata of runs) {
 		process.stdout.write(
-			`${runDisplayName(metadata)}  ${effectiveRunState(metadata).padEnd(8)}  ${metadata.provider}/${metadata.model}  ${metadata.thinking}\n`,
+			`${runDisplayName(metadata)}  ${(await effectiveRunState(metadata)).padEnd(8)}  ${metadata.provider}/${metadata.model}  ${metadata.thinking}\n`,
 		);
 	}
 }
@@ -324,16 +332,16 @@ async function main(): Promise<void> {
 	const command = args.shift();
 	switch (command) {
 		case "spawn":
-			spawnSubagent(args);
+			await spawnSubagent(args);
 			break;
 		case "status":
-			statusSubagent(args);
+			await statusSubagent(args);
 			break;
 		case "rename":
-			renameSubagent(args);
+			await renameSubagent(args);
 			break;
 		case "send":
-			sendSubagent(args);
+			await sendSubagent(args);
 			break;
 		case "wait":
 			await waitSubagent(args);
@@ -342,7 +350,7 @@ async function main(): Promise<void> {
 			await stopSubagent(args);
 			break;
 		case "list":
-			listSubagents(args);
+			await listSubagents(args);
 			break;
 		default:
 			usage();

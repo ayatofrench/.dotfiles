@@ -1,5 +1,3 @@
 {inputs, ...}: {
-    additions = final: _prev: import ../pkgs {pkgs = final;};
+  additions = final: _prev: import ../pkgs {pkgs = final;};
 }
-
-

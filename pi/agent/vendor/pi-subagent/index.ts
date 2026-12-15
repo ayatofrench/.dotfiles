@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { rexConnectionArgs, selectRexSession } from "./rex.ts";
+import { focusRexWindow, rexConnectionArgs, selectRexSession } from "./rex.ts";
+import { monitorRuns, observeRuns } from "./monitor.ts";
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DynamicBorder, type ExtensionAPI, type ExtensionContext, keyHint } from "@earendil-works/pi-coding-agent";
 import { Container, type SelectItem, SelectList, Text, type TUI } from "@earendil-works/pi-tui";
 import {
-	effectiveRunState,
 	inboxDir,
 	launchRun,
 	listRuns,
@@ -14,7 +14,6 @@ import {
 	removeRunDir,
 	runDisplayName,
 	type InboxMessage,
-	type RunMetadata,
 	rexSessionExists,
 	stopRun,
 	updateMetadata,
@@ -27,10 +26,6 @@ function isInboxMessage(value: unknown): value is InboxMessage {
 	if (typeof value !== "object" || value === null) return false;
 	const message = value as Record<string, unknown>;
 	return typeof message.message === "string" && (message.delivery === "auto" || message.delivery === "followUp");
-}
-
-function displayState(metadata: RunMetadata): string {
-	return effectiveRunState(metadata).padEnd(8);
 }
 
 export default function subagentExtension(pi: ExtensionAPI) {
@@ -48,15 +43,17 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				ctx.ui.notify("Attach requires interactive terminal mode", "error");
 				return;
 			}
-			const runs = listRuns(ctx.sessionManager.getSessionId()).filter((run) => effectiveRunState(run) !== "exited");
+			const snapshot = await observeRuns(ctx.sessionManager.getSessionId());
+			const active = snapshot.runs.filter(({ state }) => state !== "exited");
+			const runs = active.map(({ run }) => run);
 			if (runs.length === 0) {
 				ctx.ui.notify("No active subagents spawned by this session", "info");
 				return;
 			}
 
-			const items: SelectItem[] = runs.map((run) => ({
+			const items: SelectItem[] = active.map(({ run, state }) => ({
 				value: run.handle,
-				label: `${runDisplayName(run)}  ${displayState(run)}  ${run.provider}/${run.model}  ${run.thinking}`,
+				label: `${runDisplayName(run)}  ${state.padEnd(8)}  ${run.provider}/${run.model}  ${run.thinking}`,
 			}));
 			let tui: TUI | undefined;
 			const selected = await ctx.ui.custom<string | undefined>((customTui, theme, _keybindings, done) => {
@@ -98,11 +95,16 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			if (!run) return;
 
 			if (process.env.REX_SESSION) {
-				const result = selectRexSession(run.rexSession);
+				const result = await selectRexSession(run.rexSession, run.rexWindow);
 				if (!result.ok) ctx.ui.notify(`Could not switch to ${run.handle}: ${result.error.message}`, "error");
 				return;
 			}
 
+			// Focus without selecting an app client before terminal attachment.
+			if (run.rexWindow) {
+				const focused = await focusRexWindow(run.rexSession, run.rexWindow);
+				if (!focused.ok) { ctx.ui.notify(focused.error.message, "error"); return; }
+			}
 			tui.stop();
 			try {
 				const exitCode = await new Promise<number | null>((resolveExit) => {
@@ -119,100 +121,62 @@ export default function subagentExtension(pi: ExtensionAPI) {
 	});
 
 	if (!runDir) {
-		let widgetTimer: ReturnType<typeof setInterval> | undefined;
-		let widgetContext: ExtensionContext | undefined;
+		let stopMonitor: (() => void) | undefined;
 
-		const refreshWidget = (): void => {
-			if (!widgetContext) return;
-			const activeRuns = listRuns(widgetContext.sessionManager.getSessionId())
-				.map((run) => ({ run, state: effectiveRunState(run) }))
-				.filter(({ state }) => state !== "exited");
-			if (activeRuns.length === 0) {
-				widgetContext.ui.setWidget("subagents", undefined);
-				return;
-			}
-
-			const theme = widgetContext.ui.theme;
-			const visible = activeRuns.slice(0, 5).map(({ run, state }) => {
-				const color =
-					state === "busy" ? "warning" : state === "idle" ? "success" : state === "error" ? "error" : "muted";
-				return theme.fg(color, `${run.name ?? run.handle}:${state}`);
-			});
-			if (activeRuns.length > visible.length) {
-				visible.push(widgetContext.ui.theme.fg("muted", `+${activeRuns.length - visible.length}`));
-			}
-			widgetContext.ui.setWidget(
-				"subagents",
-				[widgetContext.ui.theme.fg("dim", "subagents: ") + visible.join(widgetContext.ui.theme.fg("dim", " | "))],
-				{ placement: "belowEditor" },
-			);
-		};
-
-		pi.on("session_start", (_event, ctx) => {
-			// Relaunch children that were suspended when this session was last quit or switched away from.
+		pi.on("session_start", async (_event, ctx) => {
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				if (!run.suspended) continue;
 				try {
-					if (rexSessionExists(run.rexSession)) continue;
-					// Rex can retain an empty session after the previous child exits.
-					stopRun(run);
+					if (await rexSessionExists(run.rexSession, run.rexWindow)) continue;
+					await stopRun(run);
 					if (!existsSync(run.sessionFile)) {
 						removeRunDir(run.runDir);
 						continue;
 					}
-					const starting =
-						updateMetadata(run.runDir, {
-							state: "starting",
-							error: undefined,
-						}) ?? run;
-					launchRun(starting);
+					const starting = updateMetadata(run.runDir, { state: "starting", error: undefined }) ?? run;
+					await launchRun(starting);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					updateMetadata(run.runDir, { state: "error", error: message });
 					if (ctx.hasUI) ctx.ui.notify(`Could not resume subagent ${runDisplayName(run)}: ${message}`, "error");
 				}
 			}
-
 			if (!ctx.hasUI) return;
-			widgetContext = ctx;
-			const safeRefresh = (): void => {
-				try {
-					refreshWidget();
-				} catch {
-					// A server outage must not crash Pi or erase durable child records.
-					widgetContext?.ui.setWidget("subagents", ["subagents: Rex unavailable"]);
-				}
-			};
-			safeRefresh();
-			widgetTimer = setInterval(safeRefresh, 1000);
-			widgetTimer.unref();
+			let lastWidget: string | undefined;
+			stopMonitor = monitorRuns(ctx.sessionManager.getSessionId(), ({ runs, unavailable }) => {
+				const active = runs.filter(({ state }) => state !== "exited");
+				const visible = active.slice(0, 5).map(({ run, state }) => {
+					const color = state === "busy" ? "warning" : state === "idle" ? "success" : state === "error" ? "error" : "muted";
+					const activity = state === "busy" && run.activity ? `/${run.activity}` : "";
+					return ctx.ui.theme.fg(color, `${run.name ?? run.handle}:${state}${activity}`);
+				});
+				if (active.length > visible.length) visible.push(ctx.ui.theme.fg("muted", `+${active.length - visible.length}`));
+				if (unavailable) visible.push(ctx.ui.theme.fg("warning", "Rex unavailable"));
+				const line = visible.length > 0 ? ctx.ui.theme.fg("dim", "subagents: ") + visible.join(ctx.ui.theme.fg("dim", " | ")) : "";
+				if (line === lastWidget) return;
+				lastWidget = line;
+				ctx.ui.setWidget("subagents", line ? [line] : undefined, { placement: "belowEditor" });
+			});
 		});
 
 		pi.on("session_shutdown", async (event, ctx) => {
-			if (widgetTimer) clearInterval(widgetTimer);
-			widgetTimer = undefined;
-			widgetContext = undefined;
+			stopMonitor?.();
+			stopMonitor = undefined;
 			ctx.ui.setWidget("subagents", undefined);
 			if (event.reason === "reload") return;
-			// Suspend running children: stop the process but keep transcript and metadata so resuming this
-			// session relaunches them. Children that already exited on their own are discarded.
 			for (const run of listRuns(ctx.sessionManager.getSessionId())) {
 				try {
-					if (!rexSessionExists(run.rexSession)) {
-						stopRun(run);
+					if (!(await rexSessionExists(run.rexSession, run.rexWindow))) {
+						await stopRun(run);
 						if (!run.suspended) removeRunDir(run.runDir);
 						continue;
 					}
 					updateMetadata(run.runDir, { suspended: true });
-					stopRun(run);
+					await stopRun(run);
 					await waitForRunShutdown(run.runDir);
 				} catch (error) {
-					// Preserve metadata on control failures so the child can still be managed.
-					if (ctx.hasUI)
-						ctx.ui.notify(
-							`Could not suspend ${runDisplayName(run)}: ${error instanceof Error ? error.message : String(error)}`,
-							"error",
-						);
+					if (ctx.hasUI) ctx.ui.notify(
+						`Could not suspend ${runDisplayName(run)}: ${error instanceof Error ? error.message : String(error)}`, "error");
 				}
 			}
 		});
@@ -223,6 +187,19 @@ export default function subagentExtension(pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let processing = false;
 	let sessionName: string | undefined;
+	const activeTools = new Map<string, string>();
+	const syncActivity = (): void => {
+		const names = [...new Set(activeTools.values())].slice(0, 3);
+		updateMetadata(runDir, { activity: names.length > 0 ? names.join(",") : undefined });
+	};
+	pi.on("tool_execution_start", (event) => {
+		activeTools.set(event.toolCallId, event.toolName);
+		syncActivity();
+	});
+	pi.on("tool_execution_end", (event) => {
+		activeTools.delete(event.toolCallId);
+		syncActivity();
+	});
 
 	const syncSessionName = (): void => {
 		const metadata = readMetadata(runDir);
@@ -291,6 +268,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			childSessionId: ctx.sessionManager.getSessionId(),
 			sessionFile: ctx.sessionManager.getSessionFile() ?? metadata.sessionFile,
 			state: ctx.isIdle() ? "idle" : "busy",
+			activity: undefined,
 			suspended: undefined,
 			error: undefined,
 		});
@@ -313,7 +291,10 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
 	pi.on("agent_settled", (_event, ctx) => {
 		currentContext = ctx;
-		if (ctx.isIdle()) updateMetadata(runDir, { state: "idle" });
+		if (ctx.isIdle()) {
+			activeTools.clear();
+			updateMetadata(runDir, { state: "idle", activity: undefined });
+		}
 	});
 
 	pi.on("session_shutdown", (event) => {

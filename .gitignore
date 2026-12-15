@@ -3,3 +3,9 @@
 /.cache/pstack-updates/
 /reference/.pstack-update-*/
 /reference/.pstack-update.lock/
+/.al-test/
+/.review/
+/.claude/skills/vulcan-deploy/
+/.claude/skills/poteto-mode/playbooks/convoy-review.md
+/pi/agent/prompts/vulcan-deploy.md
+/packages/fanctl/target/

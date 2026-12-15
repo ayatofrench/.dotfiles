@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readMetadata, updateMetadata, writeMetadata, type RunMetadata } from "./shared.ts";
+import { readMetadata, runGroup, updateMetadata, writeMetadata, type RunMetadata } from "./shared.ts";
 
 function fixture(runDir: string): RunMetadata {
 	return {
@@ -33,10 +33,12 @@ test("Rex session ID updates preserve bridge state and can clear transient error
 			hasStarted: true,
 			error: "temporary",
 		});
-		updateMetadata(runDir, { rexSession: "session:1234", error: undefined });
+		updateMetadata(runDir, { rexSession: "session:1234", rexWindow: "window:5678", activity: "read", error: undefined });
 		const metadata = readMetadata(runDir);
 		assert.ok(metadata);
 		assert.equal(metadata.rexSession, "session:1234");
+		assert.equal(metadata.rexWindow, "window:5678");
+		assert.equal(metadata.activity, "read");
 		assert.equal(metadata.state, "busy");
 		assert.equal(metadata.childSessionId, "child");
 		assert.equal(metadata.hasStarted, true);
@@ -44,6 +46,15 @@ test("Rex session ID updates preserve bridge state and can clear transient error
 	} finally {
 		rmSync(runDir, { recursive: true, force: true });
 	}
+});
+
+test("Rex groups follow the Pi session, not a child name or terminal", () => {
+	const first = { ...fixture("/unused"), parentSessionId: "parent-a" };
+	const sibling = { ...first, handle: "def456", name: "different name" };
+	assert.equal(runGroup(first), runGroup(sibling));
+	assert.notEqual(runGroup(first), runGroup({ ...sibling, parentSessionId: "parent-b" }));
+	assert.notEqual(runGroup(fixture("/unused")), runGroup({ ...fixture("/unused"), handle: "def456" }));
+	assert.match(runGroup(first), /^pi-subagents-[a-f0-9]{24}$/);
 });
 
 test("metadata parsing rejects malformed runtime fields and upstream tmux records", () => {
@@ -58,6 +69,8 @@ test("metadata parsing rejects malformed runtime fields and upstream tmux record
 			{ cwd: undefined },
 			{ handle: "../escape" },
 			{ hasStarted: "yes" },
+			{ rexWindow: 42 },
+			{ activity: ["read"] },
 		]) {
 			writeFileSync(join(runDir, "metadata.json"), JSON.stringify({ ...fixture(runDir), ...patch }));
 			assert.equal(readMetadata(runDir), undefined, JSON.stringify(patch));

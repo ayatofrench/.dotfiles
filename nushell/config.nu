@@ -20,7 +20,7 @@ $env.config.completions = {
     enable:      true
     max_results: 100
     completer:   {|tokens: list<string>|
-      let expanded = scope aliases | where name == $tokens.0 | get --optional expansion.0
+      let expanded = scope aliases | where name == $tokens.0 | get -o expansion.0
 
       mut expanded_tokens = if $expanded != null and $tokens.0 != "cd" {
         $expanded | split row " " | append ($tokens | skip 1)
@@ -37,19 +37,9 @@ $env.config.completions = {
   }
 }
 
-$env.config.keybindings = [
-  {
-    name: tmux_sessionizer
-    modifier: control
-    keycode: char_f
-    mode: [ emacs vi_normal vi_insert ]
-    event: {
-      send: executehostcommand
-      cmd: "tmux-sessionizer"
-    }
-  }
-]
-
 source ~/.config/nushell/zoxide.nu
-source ~/.config/nushell/starship.nu
+# source ~/.config/nushell/starship.nu
 source ~/.config/nushell/tmux-sessionizer.nu
+source ~/.config/nushell/rex-sessionizer.nu
+source ~/.config/nushell/mise.nu
+source ~/.config/nushell/opam.nu
