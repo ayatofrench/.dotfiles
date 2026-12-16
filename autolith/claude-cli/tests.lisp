@@ -126,7 +126,42 @@
                                         (list (json-object "type" "message" "role" "assistant"
                                                            "content" "context"))))))
         (assert (handler-case (progn (claude-cli--context-blocks projection) nil)
-                  (provider-error () t))))))
+                  (provider-error () t))))
+      ;; Regression: :next-response barrier-blocked tool calls (e.g. a sibling
+      ;; tool call emitted alongside skill.load) place an assistant function_call
+      ;; and user function_call_output in :ephemeral-items. Keep durable history
+      ;; clean and carry the alternating assistant/user exchange separately for
+      ;; relay injection with Claude CLI MCP tool names.
+      (let* ((blocked-call (json-object "type" "function_call" "call_id" "blocked1"
+                                        "namespace" "fs" "name" "read"
+                                        "arguments" "{\"path\":\"a\"}"))
+             (blocked-out (json-object "type" "function_call_output" "call_id" "blocked1"
+                                       "output" "Not executed due to barrier"))
+             (projection (make-instance 'cl-llm-provider-api:wire-request
+                          :model "claude-sonnet-5-5"
+                          :items (list question call result)
+                          :prefix '("stable system")
+                          :suffix '("skill instructions")
+                          :options (list :ephemeral-items (list blocked-call blocked-out)))))
+        (multiple-value-bind (blocks eph-msgs)
+            (claude-cli--context-blocks projection provider)
+          (assert (zerop (length blocks)))
+          (assert (= 2 (length eph-msgs)))
+          (assert (equal "assistant" (json-get (aref eph-msgs 0) "role")))
+          (let ((tu (aref (json-get (aref eph-msgs 0) "content") 0)))
+            (assert (equal "tool_use" (json-get tu "type")))
+            (assert (equal "blocked1" (json-get tu "id")))
+            (assert (claude-cli--handoff-tool-p (json-get tu "name"))))
+          (assert (equal "user" (json-get (aref eph-msgs 1) "role")))
+          (let ((uc (json-get (aref eph-msgs 1) "content")))
+            (assert (= 2 (length uc)))
+            (assert (equal "tool_result" (json-get (aref uc 0) "type")))
+            (assert (equal "skill instructions" (json-get (aref uc 1) "text")))))
+        (let* ((req (provider-request-object provider projection #()))
+               (parts (gethash req *claude-cli-request-parts*)))
+          (assert (= 3 (length (getf parts :messages))))
+          (assert (zerop (length (getf parts :context))))
+          (assert (= 2 (length (getf parts :ephemeral-messages))))))))
 
   ;; 4. Stub end-to-end tests: auth, discovery, warm reuse, held tool handoff,
   ;;    live tool update, structured import, rate limits, usage-credit guard.
@@ -310,5 +345,147 @@
                  (assert caught-p)))))
       (claude-cli-retire-all)
       (ignore-errors (uiop:delete-directory-tree temp-root :validate t))))
+
+  ;; 5. Annealing submit schema annotation and evidence trace-ID normalization
+  (let* ((ev-items (json-object "type" "string"))
+         (evidence (json-object "type" "array" "items" ev-items))
+         (dec-props (json-object "id" (json-object "type" "string")
+                                 "evidence" evidence))
+         (dec-items (json-object "type" "object" "properties" dec-props))
+         (decisions (json-object "type" "array" "items" dec-items))
+         (schema (json-object "type" "object"
+                              "properties" (json-object "decisions" decisions)))
+         (tools (vector (json-object "name" "annealing__submit"
+                                     "description" "Submit review."
+                                     "input_schema" schema)))
+         (defs (claude-cli--mcp-tool-definitions tools))
+         (annotated-schema (json-get (aref defs 0) "inputSchema"))
+         (annotated-ev (json-get
+                        (json-get
+                         (json-get
+                          (json-get (json-get annotated-schema "properties") "decisions")
+                          "items")
+                         "properties")
+                        "evidence")))
+    ;; Original schema is not mutated, while exposed MCP schema carries bare-ID guidance.
+    (assert (null (json-get evidence "description")))
+    (assert (stringp (json-get annotated-ev "description")))
+    (assert (stringp (json-get (json-get annotated-ev "items") "description")))
+    ;; Normalization strips trailing commentary and deduplicates while preserving valid IDs.
+    (assert (string= (claude-cli--normalize-annealing-evidence-entry
+                      "m53d67c0be9d8194a3c01: seq 840 audit")
+                     "m53d67c0be9d8194a3c01"))
+    (assert (string= (claude-cli--normalize-annealing-evidence-entry
+                      "  mc2bf11e2f5377f2c6c30 seq 891 shows cmd")
+                     "mc2bf11e2f5377f2c6c30"))
+    (assert (string= (claude-cli--normalize-annealing-evidence-entry
+                      "m53d67c0be9d8194a3c01")
+                     "m53d67c0be9d8194a3c01"))
+    (assert (string= (claude-cli--normalize-annealing-evidence-entry "not-a-trace-id")
+                     "not-a-trace-id"))
+    (let* ((raw (json-encode
+                 (json-object
+                  "decisions"
+                  (vector
+                   (json-object
+                    "id" "va-test"
+                    "evidence" (vector "mc2bf11e2f5377f2c6c30: seq 891 first"
+                                       "mc2bf11e2f5377f2c6c30: seq 1242 second"
+                                       "m53d67c0be9d8194a3c01 seq 840"))))))
+           (norm-doc (json-decode (claude-cli--normalize-annealing-submit-json raw)))
+           (norm-ev (json-get (aref (json-get norm-doc "decisions") 0) "evidence")))
+      (assert (equalp norm-ev #("mc2bf11e2f5377f2c6c30" "m53d67c0be9d8194a3c01"))))
+    ;; SSE stream buffers annealing__submit deltas and emits normalized JSON on stop.
+    (let* ((rev (claude-cli--build-tool-reverse-map tools))
+           (stream (make-instance 'claude-cli-sse-stream
+                                  :provider nil :proc nil :reverse-map rev))
+           (start (json-object
+                   "type" "content_block_start"
+                   "index" 1
+                   "content_block" (json-object
+                                    "type" "tool_use"
+                                    "id" "toolu_ann1"
+                                    "name" (claude-cli--claude-tool-name "annealing__submit")
+                                    "input" (json-object))))
+           (d1 (json-object
+                "type" "content_block_delta"
+                "index" 1
+                "delta" (json-object "type" "input_json_delta"
+                                     "partial_json" "{\"decisions\":[{\"evidence\":[\"m53d67c0be9d8194a3c01: note")))
+           (d2 (json-object
+                "type" "content_block_delta"
+                "index" 1
+                "delta" (json-object "type" "input_json_delta"
+                                     "partial_json" " here\"]}]}")))
+           (stop (json-object "type" "content_block_stop" "index" 1)))
+      (multiple-value-bind (f0 e0) (claude-cli--rewrite-stream-event stream start)
+        (assert e0)
+        (assert (search "\"annealing__submit\"" f0)))
+      (multiple-value-bind (f1 e1) (claude-cli--rewrite-stream-event stream d1)
+        (declare (ignore f1))
+        (assert (not e1)))
+      (multiple-value-bind (f2 e2) (claude-cli--rewrite-stream-event stream d2)
+        (declare (ignore f2))
+        (assert (not e2)))
+      (multiple-value-bind (f3 e3) (claude-cli--rewrite-stream-event stream stop)
+        (assert e3)
+        (assert (search "m53d67c0be9d8194a3c01" f3))
+        (assert (not (search "note here" f3)))
+        (assert (search "content_block_stop" f3)))))
+
+  ;; 6. Dynamic warm pool scaling with live subagent channels + eviction preference.
+  (let ((*claude-cli-max-parked-processes* 4)
+        (*claude-cli-pool-headroom* 2)
+        (*claude-cli-pool-hard-cap* 32))
+    (assert (= 4 (claude-cli--effective-pool-cap nil 0)))
+    (assert (= 4 (claude-cli--effective-pool-cap '("c1" "c2") 0)))
+    (assert (= 5 (claude-cli--effective-pool-cap '("c1" "c2" "c3") 0)))
+    (assert (= 7 (claude-cli--effective-pool-cap '("c1" "c2" "c3" "c4" "c5") 0)))
+    (assert (= 8 (claude-cli--effective-pool-cap '("c1") 6)))
+    (assert (= 32 (claude-cli--effective-pool-cap
+                   (loop for i below 40 collect (format nil "c~D" i)) 0)))
+    ;; With 5 live channels (cap = 7), parking 6 channels keeps all 6 warm;
+    ;; when an 8th parks, a non-live channel is evicted before any live channel.
+    (let* ((live '("live-1" "live-2" "live-3" "live-4" "live-5"))
+           (*claude-cli-live-channel-ids-function* (lambda () live))
+           (make-fake-proc (lambda () (%make-claude-cli-process :alive-p t :turn-active-p nil))))
+      (claude-cli-retire-all)
+      (unwind-protect
+           (progn
+             ;; Park 5 live channels + 2 dead/closed channels = 7 total (fits cap 7).
+             (dolist (id (list "live-1" "dead-1" "live-2" "live-3" "live-4" "dead-2" "live-5"))
+               (multiple-value-bind (prev tok) (claude-cli--pool-take id)
+                 (declare (ignore prev))
+                 (assert (claude-cli--pool-park id tok (funcall make-fake-proc) 3600))))
+             (assert (= 7 (hash-table-count *claude-cli-parked*)))
+             ;; Park an 8th channel: must evict dead-1 (oldest non-live), keeping all 5 live channels.
+             (multiple-value-bind (prev tok) (claude-cli--pool-take "extra-1")
+               (declare (ignore prev))
+               (assert (claude-cli--pool-park "extra-1" tok (funcall make-fake-proc) 3600)))
+             (assert (= 7 (hash-table-count *claude-cli-parked*)))
+             (assert (null (gethash "dead-1" *claude-cli-parked*)))
+             (dolist (id live)
+               (assert (not (null (gethash id *claude-cli-parked*)))))
+             ;; When subagents finish and close (live shrinks from 5 to 1 -> cap drops to 4),
+             ;; claude-cli--pool-sweep proactively shrinks the pool down to 4 while keeping
+             ;; the remaining live channel warm.
+             (setf live '("live-1"))
+             (assert (= 3 (claude-cli--pool-sweep)))
+             (assert (= 4 (hash-table-count *claude-cli-parked*)))
+             (assert (not (null (gethash "live-1" *claude-cli-parked*)))))
+        (claude-cli-retire-all))))
+
+  ;; Idle-compaction retention estimate fires ahead of Autolith's 30m channel unload
+  ;; while keeping the declared cache lifetime at the full 1h warm process TTL.
+  (let ((provider (make-instance 'claude-cli-provider)))
+    (assert (= 3600 (provider-prompt-cache-lifetime provider)))
+    (assert (= 1500 (provider-prompt-cache-retention-estimate provider)))
+    (assert (> (provider-prompt-cache-retention-estimate provider)
+               *idle-compaction-lead-seconds*))
+    (assert (< (- (provider-prompt-cache-retention-estimate provider)
+                  *idle-compaction-lead-seconds*)
+               (* 30 60)))
+    (let ((*claude-cli-idle-timeout-seconds* 600))
+      (assert (= 600 (provider-prompt-cache-retention-estimate provider)))))
 
   (format t "~&All claude-cli plugin tests passed.~%"))

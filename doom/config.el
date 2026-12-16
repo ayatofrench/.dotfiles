@@ -166,3 +166,45 @@
 ;;
 ;; You can also try 'gd' (or 'C-c c d') to jump to their definition and see how
 ;; they are implemented.
+
+;; --- autolith-emacs ---
+(let ((autolith-el (expand-file-name "~/.config/autolith/emacs/autolith.el")))
+  (when (file-exists-p autolith-el)
+    (load autolith-el)))
+
+(after! sly
+  (setq sly-contribs
+        (seq-difference sly-contribs
+                        (list 'sly-quicklisp 'sly-stepper 'sly-asdf))))
+
+;; --- kiln.el (native Autolith 0.77+ Emacs client) ---
+(let ((kiln-dir (seq-find #'file-directory-p
+                          (list (expand-file-name "~/Developer/kiln/emacs")
+                                "/Users/ayato.french/.t3/scratch/2026-12-15-so-i-have-been-thinking-fecea09e/emacs"))))
+  (when kiln-dir
+    (add-to-list 'load-path kiln-dir)
+    (require 'kiln)
+    (setq kiln-rex-bin
+          (or (executable-find "rex")
+              (and (file-executable-p "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+                   "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+              "rex")
+          kiln-hosts
+          '(("local" :type local :autolith-bin "autolith")
+            ("sekka" :type rex :host "sekka")))
+    (kiln-enable-plugin 'snippets)
+    (kiln-enable-plugin 'context)
+    (map! :leader
+          (:prefix ("o k" . "kiln")
+           :desc "Open Kiln cockpit"   "k" #'kiln
+           :desc "New channel"         "n" #'kiln-new-channel
+           :desc "Switch model"        "m" #'kiln-models
+           :desc "Permission mode"     "p" #'kiln-permission-mode
+           :desc "Answer prompt"       "a" #'kiln-approve
+           :desc "Insert snippet"      "s" #'kiln-snippet-insert
+           :desc "Send snippet"        "S" #'kiln-snippet-send
+           :desc "New snippet"         "N" #'kiln-snippet-new
+           :desc "Switch host"         "h" #'kiln-switch-host
+           :desc "Connect host"        "c" #'kiln-connect
+           :desc "Status"              "?" #'kiln-status
+           :desc "SLY connect"         "l" #'kiln-sly-connect))))

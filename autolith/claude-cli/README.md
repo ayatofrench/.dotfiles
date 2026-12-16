@@ -52,7 +52,7 @@ In an interactive Autolith session:
 | `AUTOLITH_CLAUDE_CLI_CONFIG_DIR` / `*claude-cli-config-dir*` | unset | Passed as `CLAUDE_CONFIG_DIR` to the CLI |
 | `AUTOLITH_CLAUDE_CLI_ALLOW_USAGE_CREDITS` / `*claude-cli-allow-usage-credits*` | unset / `nil` | Set to `1` / `t` to allow overage usage-credit calls |
 
-For enterprise TLS interception, configure a CA bundle with `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`. Otherwise the relay uses `NIX_SSL_CERT_FILE` when present, then the TLS library's default trust store. Certificate verification is required.
+For enterprise TLS interception, configure a CA bundle with `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`, or set `dexador.backend.usocket:*ca-bundle*` in `init.lisp`. Otherwise the relay uses `NIX_SSL_CERT_FILE` when present, then the TLS library's default trust store. Certificate verification is required.
 
 ## Tests
 

@@ -11,6 +11,6 @@
       packages = singleton inputs.herdr.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
       # XDG FILES
-      xdg.config.files."herdr/config.toml".source = ../herdr/config.toml;
+      xdg.config.files."herdr/config.toml".text = builtins.readFile ../herdr/config.toml;
     };
 }

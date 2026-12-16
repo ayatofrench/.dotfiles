@@ -41,10 +41,25 @@ When NIL, uses AUTOLITH_CLAUDE_CLI_CONFIG_DIR if set, else inherits.")
 calls charged to usage credits instead of stopping the loop.")
 
 (defparameter *claude-cli-max-parked-processes* 4
-  "Maximum number of warm Claude Code CLI processes kept parked in the pool.")
+  "Base minimum number of warm Claude Code CLI processes kept parked in the pool.")
+
+(defparameter *claude-cli-pool-headroom* 2
+  "Extra warm parked CLI slots retained above the count of live Claude CLI channels.")
+
+(defparameter *claude-cli-pool-hard-cap* 32
+  "Absolute upper bound on parked warm Claude Code CLI processes to bound memory and FDs.")
+
+(defparameter *claude-cli-pool-sweep-interval-seconds* 60
+  "Seconds between background pool sweeps that reap expired processes and shrink excess closed channels.")
 
 (defparameter *claude-cli-idle-timeout-seconds* 3600
   "Seconds an idle parked Claude CLI process stays alive (matches 1h cache).")
+
+(defparameter *claude-cli-idle-compaction-retention-seconds* 1500
+  "Estimated cache retention (seconds) reported for Autolith idle-compaction scheduling.
+Defaults to 1500s (25m, so idle compaction fires at ~23m) so unattached child
+channels compact on a hot 1h cache before Autolith's 30m idle channel unload
+and typical laptop sleep, while keeping `provider-prompt-cache-lifetime` at 1h.")
 
 (defparameter *claude-cli-tool-wait-timeout-seconds* 1800
   "Seconds a parked Claude CLI process waiting on held tool calls stays alive.")
@@ -103,6 +118,8 @@ calls charged to usage credits instead of stopping the loop.")
     "CLAUDE_CODE_USE_ANTHROPIC_AWS"
     "CLAUDE_CODE_RETRY_WATCHDOG"
     "CLAUDE_CODE_EXTRA_BODY"
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+    "CLAUDE_CODE_EFFORT_LEVEL"
     "CLAUDE_CODE_SIMPLE"
     "CLAUDE_CODE_SAFE_MODE")
   "Environment variables stripped from child Claude CLI processes so requests
@@ -212,6 +229,13 @@ account catalog."
                       (cons "ENABLE_TOOL_SEARCH" "false")
                       (cons "CLAUDE_CODE_TOTAL_TOKENS_REMINDER" "off")
                       (cons "CLAUDE_CODE_SILENT_TURN_REMINDER" "0")
+                      (cons "CLAUDE_CODE_ENTRYPOINT" "autolith")
+                      (cons "CLAUDE_CODE_DISABLE_ARTIFACT" "1")
+                      (cons "CLAUDE_CODE_ENABLE_AWAY_SUMMARY" "0")
+                      (cons "CLAUDE_CODE_DISABLE_ADVISOR_TOOL" "1")
+                      (cons "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK" "1")
+                      (cons "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK" "1")
+                      (cons "CLAUDE_CODE_POLISHED_DEWDROP" "drop")
                       (cons "MAX_MCP_OUTPUT_TOKENS" "999999999")
                       (cons "MCP_TOOL_TIMEOUT"
                             (format nil "~D" (* *claude-cli-tool-wait-timeout-seconds* 1000)))))
@@ -339,6 +363,108 @@ honoring tool_choice (:none -> empty, forced tool -> singleton)."
       (t
        tools))))
 
+(defun claude-cli--annealing-submit-tool-p (wire-name)
+  "Return true when WIRE-NAME identifies Autolith's `annealing.submit` tool."
+  (and (stringp wire-name)
+       (or (string= wire-name "annealing__submit")
+           (string= wire-name "annealing.submit"))))
+
+(defun claude-cli--annotate-tool-schema (wire-name schema)
+  "Return SCHEMA with provider-specific guidance for tools Claude tends to misformat.
+Does not mutate SCHEMA."
+  (if (and (claude-cli--annealing-submit-tool-p wire-name)
+           (json-object-p schema))
+      (let* ((props (json-get schema "properties"))
+             (decisions (and (json-object-p props) (json-get props "decisions")))
+             (dec-items (and (json-object-p decisions) (json-get decisions "items")))
+             (dec-props (and (json-object-p dec-items) (json-get dec-items "properties")))
+             (evidence (and (json-object-p dec-props) (json-get dec-props "evidence")))
+             (ev-items (and (json-object-p evidence) (json-get evidence "items"))))
+        (if (json-object-p ev-items)
+            (let ((schema-copy (json-object-copy schema))
+                  (props-copy (json-object-copy props))
+                  (decisions-copy (json-object-copy decisions))
+                  (dec-items-copy (json-object-copy dec-items))
+                  (dec-props-copy (json-object-copy dec-props))
+                  (evidence-copy (json-object-copy evidence))
+                  (ev-items-copy (json-object-copy ev-items)))
+              (unless (json-get evidence-copy "description")
+                (setf (gethash "description" evidence-copy)
+                      "Bare selected trace IDs only (for example \"m53d67c0be9d8194a3c01\"). Do not append summaries, sequence numbers, or commentary; put explanations in reason."))
+              (unless (json-get ev-items-copy "description")
+                (setf (gethash "description" ev-items-copy)
+                      "A single bare trace ID string (for example \"m53d67c0be9d8194a3c01\"), with no trailing commentary."))
+              (setf (gethash "items" evidence-copy) ev-items-copy
+                    (gethash "evidence" dec-props-copy) evidence-copy
+                    (gethash "properties" dec-items-copy) dec-props-copy
+                    (gethash "items" decisions-copy) dec-items-copy
+                    (gethash "decisions" props-copy) decisions-copy
+                    (gethash "properties" schema-copy) props-copy)
+              schema-copy)
+            schema))
+      schema))
+
+(defun claude-cli--hex-char-p (ch)
+  "Return true when CH is an ASCII hexadecimal digit."
+  (or (char<= #\0 ch #\9)
+      (char<= #\a ch #\f)
+      (char<= #\A ch #\F)))
+
+(defun claude-cli--normalize-annealing-evidence-entry (entry)
+  "Strip trailing commentary from an `annealing.submit` evidence ENTRY that begins
+with a bare Autolith trace ID (e.g. `m<hex>: seq 840 ...` -> `m<hex>`)."
+  (if (not (stringp entry))
+      entry
+      (let* ((trimmed (string-trim '(#\Space #\Tab #\Newline #\Return) entry))
+             (len (length trimmed)))
+        (if (and (> len 8) (char= (char trimmed 0) #\m))
+            (let ((end (loop for i from 1 below len
+                             while (claude-cli--hex-char-p (char trimmed i))
+                             finally (return i))))
+              (if (and (>= (- end 1) 8)
+                       (or (= end len)
+                           (not (alphanumericp (char trimmed end)))))
+                  (subseq trimmed 0 end)
+                  entry))
+            entry))))
+
+(defun claude-cli--normalize-annealing-submit-json (raw-json)
+  "Normalize `decisions[].evidence` entries in an `annealing.submit` JSON payload
+into deduplicated bare trace IDs. Returns RAW-JSON unchanged if not parseable or
+no entries needed normalization."
+  (if (or (not (stringp raw-json)) (zerop (length raw-json)))
+      raw-json
+      (let ((doc (ignore-errors (json-decode raw-json))))
+        (if (not (json-object-p doc))
+            raw-json
+            (let ((decisions (json-get doc "decisions"))
+                  (changed-p nil))
+              (when (and (vectorp decisions) (not (stringp decisions)))
+                (loop for decision across decisions
+                      when (json-object-p decision)
+                        do (let ((evidence (json-get decision "evidence")))
+                             (when (and (vectorp evidence) (not (stringp evidence)))
+                               (let ((seen (make-hash-table :test #'equal))
+                                     (out nil)
+                                     (ev-changed-p nil))
+                                 (loop for item across evidence
+                                       for norm = (claude-cli--normalize-annealing-evidence-entry item)
+                                       do (unless (equal norm item)
+                                            (setf ev-changed-p t))
+                                          (if (and (stringp norm) (gethash norm seen))
+                                              (setf ev-changed-p t)
+                                              (progn
+                                                (when (stringp norm)
+                                                  (setf (gethash norm seen) t))
+                                                (push norm out))))
+                                 (when ev-changed-p
+                                   (setf (gethash "evidence" decision)
+                                         (coerce (nreverse out) 'vector)
+                                         changed-p t)))))))
+              (if changed-p
+                  (json-encode doc)
+                  raw-json))))))
+
 (defun claude-cli--mcp-tool-definitions (request-tools)
   "Convert Anthropic REQUEST-TOOLS vector into MCP `tools/list` definitions."
   (let ((seen (make-hash-table :test #'equal))
@@ -351,9 +477,11 @@ honoring tool_choice (:none -> empty, forced tool -> singleton)."
                               (plusp (length name))
                               (not (gethash name seen)))
                      (setf (gethash name seen) t)
-                     (let ((schema (or (json-get tool "input_schema")
-                                       (json-object "type" "object"
-                                                    "properties" (json-object)))))
+                     (let ((schema (claude-cli--annotate-tool-schema
+                                    name
+                                    (or (json-get tool "input_schema")
+                                        (json-object "type" "object"
+                                                     "properties" (json-object))))))
                        (push (json-object
                               "name" (claude-cli--mcp-tool-name name)
                               "description" (or (json-get tool "description") "")
@@ -763,13 +891,22 @@ or :RESPAWN when only a fresh process can apply DESIRED."
                 (subseq combined (- len *claude-cli-stderr-tail-limit*))
                 combined)))))
 
+(defun claude-cli--redact-stderr (text)
+  "Redact relay paths and bearer/API tokens from stderr diagnostics."
+  (let ((out text))
+    (setf out (cl-ppcre:regex-replace-all "/relay/[0-9A-Fa-f]{8,}" out "/relay/<redacted>")
+          out (cl-ppcre:regex-replace-all "(?i)(Bearer\\s+)[^\\s\"']+" out "\\1<redacted>")
+          out (cl-ppcre:regex-replace-all "sk-ant-[A-Za-z0-9_-]+" out "<redacted>"))
+    out))
+
 (defun claude-cli--proc-stderr-summary (proc)
-  "Return a bounded, trimmed stderr diagnostic string for PROC."
+  "Return a bounded, trimmed, redacted stderr diagnostic string for PROC."
   (let* ((raw (bt:with-lock-held ((claude-cli--process-state-lock proc))
                 (claude-cli--process-stderr-tail proc)))
          (trimmed (string-trim '(#\Space #\Newline #\Tab #\Return) raw)))
     (if (plusp (length trimmed))
-        (subseq trimmed 0 (min (length trimmed) 600))
+        (let ((redacted (claude-cli--redact-stderr trimmed)))
+          (subseq redacted 0 (min (length redacted) 600)))
         "No diagnostics were written.")))
 
 (defun claude-cli--proc-fail-expected-calls (proc message)
@@ -1078,7 +1215,8 @@ supplies the tool result on the next turn."
             while (sb-ext:process-alive-p process)
             do (sleep 0.05))))
   (when process
-    (ignore-errors (sb-ext:process-wait process))))
+    (ignore-errors (sb-ext:process-wait process))
+    (ignore-errors (sb-ext:process-close process))))
 
 (defun claude-cli--retire-process (proc &key kill-immediately-p)
   "Idempotently stop PROC, release its streams, and delete its temp files."
@@ -1310,7 +1448,8 @@ Returns T if unchanged or if the CLI requested `tools/list` after notification."
 
 (defun claude-cli--spawn-process (configuration &key model system-text cwd thinking
                                                      signature handoff-p
-                                                      mcp-tools reverse-map context)
+                                                     mcp-tools reverse-map context
+                                                     ephemeral-messages)
   "Launch a persistent bidirectional Claude Code CLI process."
   (let* ((cli-session-id (claude-cli--make-uuid-v4))
          (system-file (claude-cli--write-private-file
@@ -1322,7 +1461,8 @@ Returns T if unchanged or if the CLI requested `tools/list` after notification."
          (relay nil))
     (handler-case
         (progn
-          (setf relay (claude-cli--start-relay (or context #()))
+          (setf relay (claude-cli--start-relay (or context #())
+                                               (or ephemeral-messages #()))
                 env (cons (format nil "ANTHROPIC_BASE_URL=~A"
                                   (claude-cli--relay-base-url relay))
                           env))
@@ -1616,10 +1756,165 @@ returns (VALUES NIL NIL) so concurrent calls run isolated."
         (remhash conversation-id *claude-cli-leases*))))
   nil)
 
+(defun claude-cli--live-channel-ids ()
+  "Return conversation IDs of live hosted channels currently configured for `claude-cli`.
+Inspects local world servers without holding *CLAUDE-CLI-POOL-LOCK*."
+  (let ((ids nil))
+    (ignore-errors
+      (when (and (boundp '*world-local-servers*)
+                 (boundp '*world-local-servers-lock*))
+        (let ((servers
+                (bt:with-lock-held (*world-local-servers-lock*)
+                  (mapcar #'cdr *world-local-servers*))))
+          (dolist (server servers)
+            (let ((hosts (bt:with-lock-held ((world-server-lock server))
+                           (copy-list (world-server-hosts server)))))
+              (dolist (host hosts)
+                (when (member (world-host-state host) '(:starting :ready))
+                  (let* ((app (world-host-application host))
+                         (cfg (and app (slot-boundp app 'configuration)
+                                   (application-configuration app)))
+                         (conv (and app (slot-boundp app 'conversation)
+                                    (application-conversation app)))
+                         (prov (and app (slot-boundp app 'provider)
+                                    (application-provider app)))
+                         (model (and cfg (config :model cfg)))
+                         (claude-p
+                           (or (and prov (eq (class-name (class-of prov)) 'claude-cli-provider))
+                               (and cfg (equal (config :model-provider cfg) "claude-cli"))
+                               (and (stringp model)
+                                    (uiop:string-prefix-p "claude-cli/" model)))))
+                    (when (and claude-p conv)
+                      (pushnew (conversation-identifier conv) ids :test #'equal))))))))))
+    ids))
+
+(defvar *claude-cli-live-channel-ids-function* #'claude-cli--live-channel-ids
+  "Function returning conversation IDs of live Claude CLI channels (overridable in tests).")
+
+(defun claude-cli--pool-cap-override ()
+  "Return explicit AUTOLITH_CLAUDE_CLI_MAX_PARKED positive integer override, or NIL."
+  (let ((raw (uiop:getenv "AUTOLITH_CLAUDE_CLI_MAX_PARKED")))
+    (when (and (stringp raw) (plusp (length raw)))
+      (let ((parsed (ignore-errors (parse-integer (string-trim '(#\Space #\Tab) raw)
+                                                  :junk-allowed nil))))
+        (when (and (integerp parsed) (plusp parsed))
+          parsed)))))
+
+(defun claude-cli--effective-pool-cap (&optional live-ids active-leases)
+  "Compute the effective warm pool cap from LIVE-IDS and ACTIVE-LEASES.
+Defaults to max(*CLAUDE-CLI-MAX-PARKED-PROCESSES*, live + *CLAUDE-CLI-POOL-HEADROOM*)
+bounded by *CLAUDE-CLI-POOL-HARD-CAP*, unless AUTOLITH_CLAUDE_CLI_MAX_PARKED is set."
+  (or (claude-cli--pool-cap-override)
+      (let* ((live (max (length live-ids) (or active-leases 0)))
+             (target (+ live *claude-cli-pool-headroom*)))
+        (min *claude-cli-pool-hard-cap*
+             (max *claude-cli-max-parked-processes* target)))))
+
+(defvar *claude-cli-pool-sweeper-lock* (bt:make-lock "claude-cli-pool-sweeper"))
+(defvar *claude-cli-pool-sweeper-cv* (bt:make-condition-variable :name "claude-cli-pool-sweeper"))
+(defvar *claude-cli-pool-sweeper-thread* nil)
+(defvar *claude-cli-pool-sweeper-generation* 0)
+
+(defun claude-cli--pool-evict-excess-locked (live-ids cap &optional protect-id)
+  "Evict parked processes while *CLAUDE-CLI-PARKED* exceeds CAP (caller holds *CLAUDE-CLI-POOL-LOCK*).
+Prefers evicting idle processes over awaiting-tool processes, closed/unloaded
+channels over still-live channels in LIVE-IDS, and oldest PARKED-AT first.
+Never evicts PROTECT-ID. Returns list of evicted processes to retire outside the lock."
+  (let ((evicted nil))
+    (loop while (> (hash-table-count *claude-cli-parked*) cap)
+          do (let ((victim-key nil)
+                   (victim-entry nil)
+                   (victim-active t)
+                   (victim-live t))
+               (maphash
+                (lambda (k entry)
+                  (unless (and protect-id (equal k protect-id))
+                    (let* ((p (getf entry :process))
+                           (active-p (bt:with-lock-held
+                                         ((claude-cli--process-state-lock p))
+                                       (claude-cli--process-turn-active-p p)))
+                           (live-p (and (not (null live-ids))
+                                        (not (null (member k live-ids :test #'equal))))))
+                      (when (or (null victim-key)
+                                (and victim-active (not active-p))
+                                (and (eq victim-active active-p)
+                                     victim-live (not live-p))
+                                (and (eq victim-active active-p)
+                                     (eq victim-live live-p)
+                                     (< (getf entry :parked-at)
+                                        (getf victim-entry :parked-at))))
+                        (setf victim-key k
+                              victim-entry entry
+                              victim-active active-p
+                              victim-live live-p)))))
+                *claude-cli-parked*)
+               (if victim-key
+                   (progn
+                     (remhash victim-key *claude-cli-parked*)
+                     (push (getf victim-entry :process) evicted))
+                   (return))))
+    evicted))
+
+(defun claude-cli--pool-sweep ()
+  "Reap expired/dead parked processes and shrink excess entries down to the live cap.
+Returns the number of processes scheduled for retirement."
+  (let ((live-ids (funcall *claude-cli-live-channel-ids-function*))
+        (to-retire nil))
+    (bt:with-lock-held (*claude-cli-pool-lock*)
+      (setf to-retire (claude-cli--pool-reap-expired-locked))
+      (let ((cap (claude-cli--effective-pool-cap
+                  live-ids (hash-table-count *claude-cli-leases*))))
+        (setf to-retire
+              (nconc to-retire (claude-cli--pool-evict-excess-locked live-ids cap nil)))))
+    (dolist (stale to-retire)
+      (claude-cli--retire-process-async stale))
+    (length to-retire)))
+
+(defun claude-cli--stop-pool-sweeper ()
+  "Stop any running background pool sweeper thread without blocking indefinitely."
+  (bt:with-lock-held (*claude-cli-pool-sweeper-lock*)
+    (incf *claude-cli-pool-sweeper-generation*)
+    (setf *claude-cli-pool-sweeper-thread* nil)
+    (bt:condition-notify *claude-cli-pool-sweeper-cv*))
+  nil)
+
+(defun claude-cli--ensure-pool-sweeper ()
+  "Ensure a single background pool sweeper thread is running while processes are parked."
+  (bt:with-lock-held (*claude-cli-pool-sweeper-lock*)
+    (unless (and *claude-cli-pool-sweeper-thread*
+                 (bt:thread-alive-p *claude-cli-pool-sweeper-thread*))
+      (let ((gen (incf *claude-cli-pool-sweeper-generation*)))
+        (setf *claude-cli-pool-sweeper-thread*
+              (bt:make-thread
+               (lambda ()
+                 (loop
+                   (let ((stop-p nil))
+                     (bt:with-lock-held (*claude-cli-pool-sweeper-lock*)
+                       (if (/= gen *claude-cli-pool-sweeper-generation*)
+                           (setf stop-p t)
+                           (progn
+                             (bt:condition-wait *claude-cli-pool-sweeper-cv*
+                                                *claude-cli-pool-sweeper-lock*
+                                                :timeout *claude-cli-pool-sweep-interval-seconds*)
+                             (when (/= gen *claude-cli-pool-sweeper-generation*)
+                               (setf stop-p t)))))
+                     (when stop-p (return))
+                     (ignore-errors (claude-cli--pool-sweep))
+                     (let ((empty-p (bt:with-lock-held (*claude-cli-pool-lock*)
+                                      (zerop (hash-table-count *claude-cli-parked*)))))
+                       (when empty-p
+                         (bt:with-lock-held (*claude-cli-pool-sweeper-lock*)
+                           (when (eql gen *claude-cli-pool-sweeper-generation*)
+                             (setf *claude-cli-pool-sweeper-thread* nil)))
+                         (return))))))
+               :name "claude-cli pool sweeper")))))
+  nil)
+
 (defun claude-cli--pool-park (conversation-id lease-token proc ttl-seconds)
   "Park alive PROC under CONVERSATION-ID if LEASE-TOKEN is still owned;
-otherwise retire PROC. Enforces *CLAUDE-CLI-MAX-PARKED-PROCESSES*."
-  (let ((to-retire nil)
+otherwise retire PROC. Dynamically scales pool cap with live Claude CLI channels."
+  (let ((live-ids (funcall *claude-cli-live-channel-ids-function*))
+        (to-retire nil)
         (parked-p nil))
     (bt:with-lock-held (*claude-cli-pool-lock*)
       (setf to-retire (claude-cli--pool-reap-expired-locked))
@@ -1639,46 +1934,26 @@ otherwise retire PROC. Enforces *CLAUDE-CLI-MAX-PARKED-PROCESSES*."
                           :parked-at (claude-cli--monotonic-seconds)
                           :ttl ttl-seconds)
                     parked-p t)
-              ;; Evict oldest entries over cap, preferring idle processes over
-              ;; ones waiting inside a held tool call.
-              (loop while (> (hash-table-count *claude-cli-parked*)
-                             *claude-cli-max-parked-processes*)
-                    do (let ((victim-key nil)
-                             (victim-entry nil)
-                             (victim-active t))
-                         (maphash
-                          (lambda (k entry)
-                            (unless (equal k conversation-id)
-                              (let* ((p (getf entry :process))
-                                     (active-p (bt:with-lock-held
-                                                   ((claude-cli--process-state-lock p))
-                                                 (claude-cli--process-turn-active-p p))))
-                                (when (or (null victim-key)
-                                          (and victim-active (not active-p))
-                                          (and (eq victim-active active-p)
-                                               (< (getf entry :parked-at)
-                                                  (getf victim-entry :parked-at))))
-                                  (setf victim-key k
-                                        victim-entry entry
-                                        victim-active active-p)))))
-                          *claude-cli-parked*)
-                         (if victim-key
-                             (progn
-                               (remhash victim-key *claude-cli-parked*)
-                               (push (getf victim-entry :process) to-retire))
-                             (return)))))
+              (let ((cap (claude-cli--effective-pool-cap
+                          live-ids (hash-table-count *claude-cli-leases*))))
+                (setf to-retire
+                      (nconc to-retire
+                             (claude-cli--pool-evict-excess-locked live-ids cap conversation-id)))))
             (progn
               (when (and conversation-id lease-token
                          (eql (gethash conversation-id *claude-cli-leases*) lease-token))
                 (remhash conversation-id *claude-cli-leases*))
               (when proc
                 (push proc to-retire))))))
+    (when parked-p
+      (claude-cli--ensure-pool-sweeper))
     (dolist (stale to-retire)
       (claude-cli--retire-process-async stale))
     parked-p))
 
 (defun claude-cli-retire-all ()
   "Retire every parked Claude Code CLI process immediately."
+  (claude-cli--stop-pool-sweeper)
   (let ((procs nil))
     (bt:with-lock-held (*claude-cli-pool-lock*)
       (maphash (lambda (k entry)
@@ -1899,6 +2174,9 @@ Returns :HANDOFF, :TURN, or NIL (meaning caller should retire PROC and spawn fre
    (streamed-tool-ids
     :initform nil
     :accessor claude-cli-sse-stream-streamed-tool-ids)
+   (buffered-annealing-blocks
+    :initform (make-hash-table :test #'eql)
+    :reader claude-cli-sse-stream-buffered-annealing-blocks)
    (pending-message-stop
     :initform nil
     :accessor claude-cli-sse-stream-pending-message-stop)
@@ -1948,26 +2226,64 @@ usage-credit guard triggers, else NIL."
 
 (defun claude-cli--rewrite-stream-event (stream event)
   "Rewrite a Claude CLI `stream_event` payload for Autolith's Anthropic decoder.
-Translates `mcp__custom-tools__<alias>` back to Autolith's wire tool name."
-  (let ((type (json-get event "type")))
-    (when (equal type "content_block_start")
-      (let ((block (json-get event "content_block")))
-        (when (and (json-object-p block)
-                   (equal (json-get block "type") "tool_use"))
-          (let* ((id (json-get block "id"))
-                 (claude-name (json-get block "name")))
-            (when (claude-cli--handoff-tool-p claude-name)
-              (setf (claude-cli-sse-stream-saw-tool-call-p stream) t)
-              (when (stringp id)
-                (push id (claude-cli-sse-stream-streamed-tool-ids stream)))
-              (let ((event-copy (json-object-copy event))
-                    (block-copy (json-object-copy block)))
-                (setf (gethash "name" block-copy)
-                      (claude-cli--map-claude-tool-to-wire
-                       claude-name (claude-cli-sse-stream-reverse-map stream))
-                      (gethash "content_block" event-copy) block-copy)
-                (return-from claude-cli--rewrite-stream-event event-copy)))))))
-    event))
+Translates `mcp__custom-tools__<alias>` back to Autolith's wire tool name, and
+buffers/normalizes `annealing.submit` arguments so `evidence` contains bare trace IDs.
+Returns (values FRAMES-STRING EMIT-P)."
+  (let ((type (json-get event "type"))
+        (index (json-get event "index"))
+        (buffers (claude-cli-sse-stream-buffered-annealing-blocks stream)))
+    (cond
+      ((equal type "content_block_start")
+       (let ((block (json-get event "content_block")))
+         (when (and (json-object-p block)
+                    (equal (json-get block "type") "tool_use"))
+           (let* ((id (json-get block "id"))
+                  (claude-name (json-get block "name")))
+             (when (claude-cli--handoff-tool-p claude-name)
+               (setf (claude-cli-sse-stream-saw-tool-call-p stream) t)
+               (when (stringp id)
+                 (push id (claude-cli-sse-stream-streamed-tool-ids stream)))
+               (let* ((wire-name (claude-cli--map-claude-tool-to-wire
+                                  claude-name (claude-cli-sse-stream-reverse-map stream)))
+                      (event-copy (json-object-copy event))
+                      (block-copy (json-object-copy block)))
+                 (when (and (integerp index)
+                            (claude-cli--annealing-submit-tool-p wire-name))
+                   (setf (gethash index buffers) (make-string-output-stream)))
+                 (setf (gethash "name" block-copy) wire-name
+                       (gethash "content_block" event-copy) block-copy)
+                 (return-from claude-cli--rewrite-stream-event
+                   (values (claude-cli--sse-frame event-copy) t))))))))
+      ((and (equal type "content_block_delta")
+            (integerp index)
+            (gethash index buffers))
+       (let ((delta (json-get event "delta")))
+         (when (and (json-object-p delta)
+                    (equal (json-get delta "type") "input_json_delta"))
+           (let ((chunk (json-get delta "partial_json")))
+             (when (stringp chunk)
+               (write-string chunk (gethash index buffers))))
+           (return-from claude-cli--rewrite-stream-event (values nil nil)))))
+      ((and (equal type "content_block_stop")
+            (integerp index)
+            (gethash index buffers))
+       (let* ((buf (gethash index buffers))
+              (raw-json (get-output-stream-string buf))
+              (normalized (claude-cli--normalize-annealing-submit-json raw-json)))
+         (remhash index buffers)
+         (return-from claude-cli--rewrite-stream-event
+           (values
+            (if (plusp (length normalized))
+                (concatenate 'string
+                             (claude-cli--sse-frame
+                              (json-object "type" "content_block_delta"
+                                           "index" index
+                                           "delta" (json-object "type" "input_json_delta"
+                                                                "partial_json" normalized)))
+                             (claude-cli--sse-frame event))
+                (claude-cli--sse-frame event))
+            t)))))
+    (values (claude-cli--sse-frame event) t)))
 
 (defun claude-cli--result-error-message (doc)
   "Return the failure message of a CLI `result` envelope, or NIL if successful."
@@ -2031,9 +2347,11 @@ Translates `mcp__custom-tools__<alias>` back to Autolith's wire tool name."
                   (t
                    (setf (claude-cli-sse-stream-pending-message-stop stream) payload))))
                (t
-                (let ((rewritten (claude-cli--rewrite-stream-event stream payload)))
-                  (claude-cli--sse-emit stream (claude-cli--sse-frame rewritten))
-                  (return))))))
+                (multiple-value-bind (frames emit-p)
+                    (claude-cli--rewrite-stream-event stream payload)
+                  (when emit-p
+                    (claude-cli--sse-emit stream frames)
+                    (return)))))))
           ((eq tag :rate-limit)
            (let ((err-frame (claude-cli--record-rate-limit stream payload)))
              (when err-frame
@@ -2424,26 +2742,83 @@ zero-token `initialize` control handshake."
 (defvar *claude-cli-request-parts*
   (make-hash-table :test #'eq :weakness :key :synchronized t))
 
-(defun claude-cli--context-blocks (projection)
-  "Encode request-local items and suffix without making them durable history."
+(defun claude-cli--anthropic-input-messages (provider items &key failed-output-p)
+  "Call CL-LLM-PROVIDER-API::ANTHROPIC--INPUT-MESSAGES across API versions.
+Autolith 0.77.0 expects (PROVIDER ITEMS &KEY FAILED-OUTPUT-P), while other
+cl-llm-provider-api revisions expect (ITEMS &KEY FAILED-OUTPUT-P)."
+  (let* ((fn #'cl-llm-provider-api::anthropic--input-messages)
+         (ll #+sbcl (ignore-errors (sb-introspect:function-lambda-list fn))
+             #-sbcl nil)
+         (req-count (if ll
+                        (or (position-if (lambda (sym)
+                                           (member sym lambda-list-keywords :test #'eq))
+                                         ll)
+                            (length ll))
+                        2)))
+    (if (eql req-count 1)
+        (funcall fn items :failed-output-p failed-output-p)
+        (funcall fn provider items :failed-output-p failed-output-p))))
+
+(defun claude-cli--normalize-ephemeral-message (message)
+  "Copy request-local Anthropic MESSAGE for relay injection, stripping cache
+markers and translating assistant tool_use names to Claude CLI MCP names."
+  (let* ((copy (claude-cli--relay-copy message))
+         (role (json-get copy "role"))
+         (content (json-get copy "content")))
+    (when (and (vectorp content) (not (stringp content)))
+      (loop for block across content
+            when (hash-table-p block)
+              do (remhash "cache_control" block)
+                 (when (and (equal role "assistant")
+                            (equal (json-get block "type") "tool_use"))
+                   (let ((wire-name (json-get block "name")))
+                     (when (and (stringp wire-name)
+                                (plusp (length wire-name))
+                                (not (claude-cli--handoff-tool-p wire-name)))
+                       (setf (gethash "name" block)
+                             (claude-cli--claude-tool-name wire-name)))))))
+    copy))
+
+(defun claude-cli--context-blocks (projection &optional provider)
+  "Encode request-local items and suffix without making them durable history.
+Returns (VALUES CONTEXT-BLOCKS EPHEMERAL-MESSAGES), where CONTEXT-BLOCKS are
+user content blocks appended to the latest durable user message and
+EPHEMERAL-MESSAGES are complete alternating assistant/user exchanges (for
+example `:next-response` barrier-blocked tool calls) inserted after it."
   (let* ((options (cl-llm-provider-api:wire-request-options projection))
          (messages
            (cl-llm-provider-api::anthropic--append-user-texts
-            (cl-llm-provider-api::anthropic--input-messages
+            (claude-cli--anthropic-input-messages
+             provider
              (getf options :ephemeral-items)
              :failed-output-p (getf options :failed-output-p))
-            (cl-llm-provider-api:wire-request-suffix projection))))
-    (coerce
-     (loop for message in messages append
-       (progn
-         (unless (equal (json-get message "role") "user")
-           (error 'provider-error
-                  :message "Claude CLI request-local items must have user role."))
-         (let ((content (json-get message "content")))
-           (if (stringp content)
-               (list (json-object "type" "text" "text" content))
-               (coerce content 'list)))))
-     'vector)))
+            (cl-llm-provider-api:wire-request-suffix projection)))
+         (blocks nil)
+         (rest messages))
+    ;; Leading user messages merge directly into the latest durable user turn
+    ;; after the 1h cache breakpoint.
+    (loop while (and rest (equal (json-get (first rest) "role") "user"))
+          for message = (pop rest)
+          for content = (json-get message "content")
+          do (if (stringp content)
+                 (push (json-object "type" "text" "text" content) blocks)
+                 (loop for block across content do (push block blocks))))
+    (when rest
+      ;; Any remaining request-local items must form complete alternating
+      ;; assistant/user exchanges ending with a user message so the Anthropic
+      ;; wire transcript stays strictly alternating and never silently rewrites
+      ;; an assistant turn into a user turn.
+      (let ((expected "assistant"))
+        (dolist (message rest)
+          (unless (equal (json-get message "role") expected)
+            (error 'provider-error
+                   :message "Claude CLI request-local items must have user role or alternating assistant/user exchanges."))
+          (setf expected (if (equal expected "assistant") "user" "assistant")))
+        (unless (equal expected "assistant")
+          (error 'provider-error
+                 :message "Claude CLI request-local items must end with a user message."))))
+    (values (coerce (nreverse blocks) 'vector)
+            (coerce (mapcar #'claude-cli--normalize-ephemeral-message rest) 'vector))))
 
 (defmethod provider-request-object :around
     ((provider claude-cli-provider)
@@ -2452,20 +2827,23 @@ zero-token `initialize` control handshake."
   "Retain the original projection's durable/context split before flattening."
   (multiple-value-bind (request volatile)
       (call-next-method)
-    (let* ((options (copy-list (cl-llm-provider-api:wire-request-options projection)))
-           (context (claude-cli--context-blocks projection)))
-      (setf (getf options :ephemeral-items) nil)
-      (let* ((durable-projection
-               (make-instance 'cl-llm-provider-api:wire-request
-                :model (cl-llm-provider-api:wire-request-model projection)
-                :items (cl-llm-provider-api:wire-request-items projection)
-                :prefix (cl-llm-provider-api:wire-request-prefix projection)
-                :suffix nil :options options))
-             (durable (call-next-method provider durable-projection tools
-                                        :goal-context goal-context
-                                        :compaction-p compaction-p)))
-        (setf (gethash request *claude-cli-request-parts*)
-              (list :messages (json-get durable "messages") :context context))))
+    (let ((options (copy-list (cl-llm-provider-api:wire-request-options projection))))
+      (multiple-value-bind (context ephemeral-messages)
+          (claude-cli--context-blocks projection provider)
+        (setf (getf options :ephemeral-items) nil)
+        (let* ((durable-projection
+                 (make-instance 'cl-llm-provider-api:wire-request
+                  :model (cl-llm-provider-api:wire-request-model projection)
+                  :items (cl-llm-provider-api:wire-request-items projection)
+                  :prefix (cl-llm-provider-api:wire-request-prefix projection)
+                  :suffix nil :options options))
+               (durable (call-next-method provider durable-projection tools
+                                          :goal-context goal-context
+                                          :compaction-p compaction-p)))
+          (setf (gethash request *claude-cli-request-parts*)
+                (list :messages (json-get durable "messages")
+                      :context context
+                      :ephemeral-messages ephemeral-messages)))))
     (values request volatile)))
 
 (defmethod cl-llm-provider-api:provider-request-with-output-ceiling :around
@@ -2493,8 +2871,11 @@ zero-token `initialize` control handshake."
   *claude-cli-idle-timeout-seconds*)
 
 (defmethod provider-prompt-cache-retention-estimate ((provider claude-cli-provider))
-  "Estimate prompt cache lifetime for idle compaction scheduling."
-  (provider-prompt-cache-lifetime provider))
+  "Estimate prompt cache lifetime for idle compaction scheduling.
+Schedules ahead of Autolith's default 30m idle channel unload while the 1h
+subscription cache is still hot; overridden by `:prompt-cache-retention-seconds`."
+  (min *claude-cli-idle-compaction-retention-seconds*
+       (provider-prompt-cache-lifetime provider)))
 
 (defmethod provider-reconfiguration-initargs append ((provider claude-cli-provider))
   "Preserve observed rate-limit snapshots across provider reconfiguration."
@@ -2534,6 +2915,7 @@ return (VALUES SSE-STREAM 200 NIL)."
          (system-text (claude-cli--system-text request))
          (parts (gethash request *claude-cli-request-parts*))
          (context (or (getf parts :context) #()))
+         (ephemeral-messages (or (getf parts :ephemeral-messages) #()))
          (raw-messages (or (getf parts :messages) (json-get request "messages") #()))
          (messages (claude-cli--unmarked-messages raw-messages))
          (cwd (let ((wd (config :working-directory configuration)))
@@ -2571,7 +2953,8 @@ return (VALUES SSE-STREAM 200 NIL)."
                ;; Update before try-reuse releases any held tool results. The
                ;; next HTTP request must see this call's context, including NIL.
                (when (and parked (claude-cli--process-relay parked))
-                 (claude-cli--update-relay (claude-cli--process-relay parked) context))
+                 (claude-cli--update-relay (claude-cli--process-relay parked)
+                                           context ephemeral-messages))
                ;; Processes parked before a plugin reload have no context relay.
                ;; Replay those once rather than silently dropping temporary context.
                (let ((reuse-mode
@@ -2596,6 +2979,7 @@ return (VALUES SSE-STREAM 200 NIL)."
                                    :signature signature
                                    :handoff-p handoff-p
                                    :context context
+                                   :ephemeral-messages ephemeral-messages
                                    :mcp-tools mcp-tools
                                    :reverse-map reverse-map)))
                          (let ((frames (claude-cli--build-structured-frames messages model)))
@@ -2693,8 +3077,10 @@ Returns a plist suitable for display or programmatic inspection."
       (claude-cli--auth-status-document)
     (multiple-value-bind (parked held)
         (claude-cli--pool-counts)
-      (let ((logged-in-p (and (json-object-p doc)
-                              (json-true-p (json-get doc "loggedIn")))))
+      (let* ((live-ids (funcall *claude-cli-live-channel-ids-function*))
+             (pool-cap (claude-cli--effective-pool-cap live-ids))
+             (logged-in-p (and (json-object-p doc)
+                               (json-true-p (json-get doc "loggedIn")))))
         (list :logged-in logged-in-p
               :exit-code exit-code
               :email (and (json-object-p doc) (json-get doc "email"))
@@ -2707,6 +3093,8 @@ Returns a plist suitable for display or programmatic inspection."
               :executable (claude-cli--executable)
               :version (claude-cli--version-string)
               :parked-processes parked
+              :pool-cap pool-cap
+              :live-channels (length live-ids)
               :held-tool-processes held
               :usage-credits (if (claude-cli--allow-usage-credits-p) :allowed :guarded))))))
 
@@ -2737,9 +3125,11 @@ Returns a plist suitable for display or programmatic inspection."
              (and (getf info :config-dir)
                   (list "config dir" (getf info :config-dir)))
              (list "warm pool"
-                   (format nil "~D/~D parked~@[ (~D awaiting tool)~]"
+                   (format nil "~D/~D parked~@[ (~D live channels)~]~@[ (~D awaiting tool)~]"
                            (getf info :parked-processes)
-                           *claude-cli-max-parked-processes*
+                           (or (getf info :pool-cap) *claude-cli-max-parked-processes*)
+                           (let ((live (getf info :live-channels)))
+                             (and (integerp live) (plusp live) live))
                            (and (plusp (getf info :held-tool-processes))
                                 (getf info :held-tool-processes))))
              (list "usage credits"

@@ -9,6 +9,9 @@
     in
     {
       # PACKAGES
-      packages = singleton inputs.ai-apps.packages.${system}.autolith;
+      packages = singleton inputs.autolith.packages.${system}.autolith;
+
+      # XDG FILES
+      xdg.config.files."autolith/emacs/autolith.el".source = "${inputs.autolith}/emacs/autolith.el";
     };
 }

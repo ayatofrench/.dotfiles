@@ -25,8 +25,7 @@
         LC_ALL = "en_US.UTF-8";
 
         EDITOR = "nvim";
-        TERM = "ghostty";
-        SHELL = getExe pkgs.nushell;
+        SHELL = getExe self.packages.${pkgs.stdenv.hostPlatform.system}.nushell;
       };
     };
 

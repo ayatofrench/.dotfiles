@@ -24,6 +24,7 @@ in
 
     modules = [
       self.homeModules.workstation
+      self.homeModules.doom-emacs
       self.homeModules.hammerspoon
       {
         # PACKAGES
@@ -32,8 +33,17 @@ in
           pkgs.fastfetch
         ];
 
+        # NUSHELL
+        xdg.config.files."nushell/env.nu".text = lib.mkAfter /* nu */ ''
+          let hjem_bin = ($env.HOME | path join '.local' 'state' 'hjem' 'standalone' 'current-profile' 'bin')
+          if ($hjem_bin | path exists) {
+            $env.PATH = ($env.PATH | prepend $hjem_bin)
+          }
+        '';
+
         # ZSH
         dotfiles.zsh.extraInit = /* zsh */ ''
+          export PATH="$HOME/.local/state/hjem/standalone/current-profile/bin:$PATH"
           _cargo_work_mac_ca() {
             [[ -z "$CARGO_HTTP_CAINFO" ]] || return 0
             [[ "$(/usr/sbin/scutil --get LocalHostName 2>/dev/null)" == MAC-246004 ]] || return 0

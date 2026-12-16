@@ -9,7 +9,7 @@
     ];
   };
 
-  inputs.sekka.url = "github:bitemyapp/sekka/nightly";
+  inputs.sekka.url = "git+https://github.com/bitemyapp/sekka?ref=nightly&shallow=1";
   inputs.nixpkgs.follows = "sekka/nixpkgs";
   inputs.determinate.follows = "sekka/determinate";
   inputs.fh.follows = "sekka/fh";
@@ -23,8 +23,19 @@
   inputs.hjem.url = "github:feel-co/hjem";
   inputs.hjem.inputs.nixpkgs.follows = "nixpkgs";
 
+  inputs.agenix.url = "github:ryantm/agenix";
+  inputs.agenix.inputs.nixpkgs.follows = "nixpkgs";
+
   inputs.autolith.url = "github:lambda-symbolics/autolith";
   inputs.autolith.inputs.flake-parts.follows = "flake-parts";
+
+  inputs.rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+
+  inputs.monstar.url = "github:rockorager/monstar";
+  inputs.monstar.inputs.nixpkgs.follows = "nixpkgs";
+
+  inputs.rex-rune.url = "github:shuv1337/rex-rune";
+  inputs.rex-rune.inputs.nixpkgs.follows = "nixpkgs";
 
   inputs.helium.url = "github:amaanq/helium-flake";
   inputs.helium.inputs.nixpkgs.follows = "nixpkgs";

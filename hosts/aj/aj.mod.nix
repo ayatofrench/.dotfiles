@@ -28,7 +28,13 @@ in
       self.nixosModules.direnv
       self.nixosModules.version-control
       self.nixosModules.neovim
+      self.nixosModules.helix
       self.nixosModules.doom-emacs
+      self.nixosModules.rex
+      self.nixosModules.monstar
+      self.nixosModules.rex-rune
+      self.nixosModules.communications
+      self.nixosModules.tern
       {
         calamares.fish.enable = false;
 

@@ -9,3 +9,6 @@
 /.claude/skills/poteto-mode/playbooks/convoy-review.md
 /pi/agent/prompts/vulcan-deploy.md
 /packages/fanctl/target/
+/infra/nix-cache/node_modules/
+/infra/nix-cache/.alchemy/
+/infra/nix-cache/.wrangler/
