@@ -104,6 +104,9 @@ in
           text = hostsText;
         };
         xdg.config.files."tern/known_hosts" = mkIf (!isDarwin) {
+          type = "copy";
+          permissions = "0600";
+          clobber = true;
           text = knownHostsText;
         };
 
@@ -115,6 +118,9 @@ in
           text = hostsText;
         };
         files."Library/Application Support/Tern/known_hosts" = mkIf isDarwin {
+          type = "copy";
+          permissions = "0600";
+          clobber = true;
           text = knownHostsText;
         };
 
