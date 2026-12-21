@@ -77,6 +77,11 @@ in
       inherit inputs self;
     };
 
-    modules = singleton self.homeModules.workstation;
+    modules = [
+      self.homeModules.workstation
+      {
+        dotfiles.machine = "aj";
+      }
+    ];
   };
 }

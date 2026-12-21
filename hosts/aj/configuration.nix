@@ -51,12 +51,6 @@
     extraGroups = [ "networkmanager" "wheel" ];
     # A root-only file on the target, never a Nix store source path.
     hashedPasswordFile = "/etc/nixos-secrets/user-password.hash";
-    # Public SSH keys of github.com/ayatofrench, fetched during installation.
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEa0lzBLrYbjzPo5wCGbyubIAAwm/el3kt2Qpt4GfA1B"
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINLktWzTZIbvaF1o1+ZOPHe0QjkmW2V3MNbE/H7X3Jnk"
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINJhRGqPmJcoUoN/cy4D5fVlkl22OCPsZhWhOZzmZEGS"
-    ];
   };
   nixpkgs.config.allowUnfree = true;
   system.stateVersion = "26.11";

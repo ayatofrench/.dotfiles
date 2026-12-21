@@ -26,7 +26,7 @@
         replaceStrings
         toJSON
         ;
-      inherit (lib.attrsets) filterAttrs mapAttrsToList;
+      inherit (lib.attrsets) filterAttrs mapAttrsToList optionalAttrs;
       inherit (lib.lists) singleton;
       inherit (lib.meta) getExe;
       inherit (lib.modules) mkAfter mkBefore mkIf;
@@ -52,33 +52,6 @@
     {
       # PACKAGES
       packages = singleton nuPkg;
-
-      # ZSH -> NUSHELL HANDOFF (DARWIN)
-      dotfiles.zsh.extraInit = mkIf isDarwin (
-        mkAfter /* zsh */ ''
-          if [[ -o login && -o interactive && -t 0 && -z "$TERN_ENV_CAPTURE" && -z "$ZSH_EXECUTION_STRING" && -z "$STAY_IN_ZSH" ]]; then
-            if [[ "''${ZDOTDIR:-}" == *"/stencil-term/shell-integration/"* ]]; then
-              if [[ -n "''${KITTY_ORIG_ZDOTDIR+x}" ]]; then
-                export ZDOTDIR="$KITTY_ORIG_ZDOTDIR"
-              else
-                unset ZDOTDIR
-              fi
-              unset KITTY_ORIG_ZDOTDIR
-            fi
-
-            _tern_nu_dir="$HOME/Library/Caches/stencil-term/shell-integration/nu"
-            if [[ "$TERM_PROGRAM" == "tern" && -r "$_tern_nu_dir/tern-integration.nu" ]]; then
-              _tern_nu_init="source '$_tern_nu_dir/tern-integration.nu'"
-              [[ -r "$_tern_nu_dir/ssh.nu" ]] && _tern_nu_init="$_tern_nu_init; source '$_tern_nu_dir/ssh.nu'"
-              [[ -n "$TERN_ACP" && -r "$_tern_nu_dir/acp.nu" ]] && _tern_nu_init="$_tern_nu_init; source '$_tern_nu_dir/acp.nu'"
-              SHELL="${nuExe}" KITTY_SHELL_INTEGRATION="''${KITTY_SHELL_INTEGRATION:-enabled}" \
-                exec "${nuExe}" --login -e "$_tern_nu_init"
-            else
-              SHELL="${nuExe}" exec "${nuExe}" --login
-            fi
-          fi
-        ''
-      );
 
       # XDG FILES
       xdg.config.files."nushell/env.nu".text = /* nu */ ''
@@ -130,5 +103,31 @@
         text = readFile ../../nushell/mise.nu;
       };
       xdg.config.files."nushell/opam.nu".text = readFile ../../nushell/opam.nu;
+    }
+    // optionalAttrs isDarwin {
+      # ZSH -> NUSHELL HANDOFF (DARWIN)
+      dotfiles.zsh.extraInit = mkAfter /* zsh */ ''
+        if [[ -o login && -o interactive && -t 0 && -z "$TERN_ENV_CAPTURE" && -z "$ZSH_EXECUTION_STRING" && -z "$STAY_IN_ZSH" ]]; then
+          if [[ "''${ZDOTDIR:-}" == *"/stencil-term/shell-integration/"* ]]; then
+            if [[ -n "''${KITTY_ORIG_ZDOTDIR+x}" ]]; then
+              export ZDOTDIR="$KITTY_ORIG_ZDOTDIR"
+            else
+              unset ZDOTDIR
+            fi
+            unset KITTY_ORIG_ZDOTDIR
+          fi
+
+          _tern_nu_dir="$HOME/Library/Caches/stencil-term/shell-integration/nu"
+          if [[ "$TERM_PROGRAM" == "tern" && -r "$_tern_nu_dir/tern-integration.nu" ]]; then
+            _tern_nu_init="source '$_tern_nu_dir/tern-integration.nu'"
+            [[ -r "$_tern_nu_dir/ssh.nu" ]] && _tern_nu_init="$_tern_nu_init; source '$_tern_nu_dir/ssh.nu'"
+            [[ -n "$TERN_ACP" && -r "$_tern_nu_dir/acp.nu" ]] && _tern_nu_init="$_tern_nu_init; source '$_tern_nu_dir/acp.nu'"
+            SHELL="${nuExe}" KITTY_SHELL_INTEGRATION="''${KITTY_SHELL_INTEGRATION:-enabled}" \
+              exec "${nuExe}" --login -e "$_tern_nu_init"
+          else
+            SHELL="${nuExe}" exec "${nuExe}" --login
+          fi
+        fi
+      '';
     };
 }

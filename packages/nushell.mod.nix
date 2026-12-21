@@ -50,6 +50,8 @@
           runHook postInstall
         '';
 
+        passthru.shellPath = "/bin/nu";
+
         meta = {
           description = "A modern shell written in Rust";
           homepage = "https://www.nushell.sh/";

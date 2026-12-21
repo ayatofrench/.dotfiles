@@ -27,6 +27,9 @@ in
       self.homeModules.doom-emacs
       self.homeModules.hammerspoon
       {
+        # MACHINE IDENTITY
+        dotfiles.machine = "work";
+
         # PACKAGES
         packages = [
           pkgs.cachix
