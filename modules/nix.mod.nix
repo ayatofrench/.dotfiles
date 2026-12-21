@@ -138,6 +138,7 @@ in
   flake.nixosModules.nix =
     { config, lib, ... }:
     let
+      inherit (builtins) toJSON;
       inherit (lib.attrsets) filterAttrs mapAttrs mapAttrsToList;
       inherit (lib.lists) singleton;
       inherit (lib.trivial) const;
@@ -149,6 +150,16 @@ in
         group = "wheel";
         mode = "0440";
       };
+
+      # Determinate Nixd overwrites netrc-file in /etc/nix/nix.conf after !include nix.custom.conf;
+      # register the agenix netrc as an additionalNetrcSources entry so determinate-nixd merges it
+      # into /nix/var/determinate/netrc.
+      environment.etc."determinate/config.json".text = toJSON {
+        authentication.additionalNetrcSources = singleton config.secrets.nix-cache-netrc.path;
+      };
+
+      systemd.services.nix-daemon.restartTriggers =
+        singleton config.environment.etc."determinate/config.json".source;
 
       nix.settings.extra-experimental-features = singleton "pipe-operators";
 

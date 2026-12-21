@@ -24,7 +24,8 @@
 
 (in-package #:autolith)
 
-(load (merge-pathnames "relay.lisp" (or *load-truename* *compile-file-truename*)))
+(unless (fboundp 'claude-cli--make-relay)
+  (load (merge-pathnames "relay.lisp" (or *load-truename* *compile-file-truename*))))
 
 ;;;; -- Settings & Constants --
 
@@ -3176,13 +3177,25 @@ Returns a plist suitable for display or programmatic inspection."
                                                 (config :state-root configuration))))
                  :session-id (make-identifier)))
 
-(register-provider
- "claude-cli"
- :description "Claude Code CLI (Claude subscription)"
- :family      ':anthropic
- :protocol    ':messages
- :models      (claude-cli--default-model-specs)
- :model-discovery #'claude-cli--discover-models
- :model-discovery-endpoint "cli://claude/models"
- :factory     #'claude-cli-provider-create
- :endpoint    "cli://claude")
+(defun claude-cli--register-provider ()
+  "Register the Claude Code CLI provider idempotently."
+  (register-provider
+   "claude-cli"
+   :description "Claude Code CLI (Claude subscription)"
+   :family      ':anthropic
+   :protocol    ':messages
+   :models      (claude-cli--default-model-specs)
+   :model-discovery #'claude-cli--discover-models
+   :model-discovery-endpoint "cli://claude/models"
+   :factory     #'claude-cli-provider-create
+   :endpoint    "cli://claude"))
+
+(defun claude-cli--lode-activate (context)
+  "Activate autolith-claude-cli as an Autolith lode."
+  (declare (ignore context))
+  (claude-cli--register-provider)
+  (lambda ()
+    (when (fboundp 'unregister-provider)
+      (unregister-provider "claude-cli"))))
+
+(claude-cli--register-provider)

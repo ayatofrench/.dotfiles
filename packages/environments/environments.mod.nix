@@ -75,12 +75,20 @@
       packages.rust = pkgs.buildEnv {
         name = "rust";
         paths = [
+          pkgs.cargo-deny
+          pkgs.cargo-expand
+          pkgs.cargo-fuzz
+          pkgs.cargo-nextest
+
+          pkgs.evcxr
+
+          pkgs.taplo
+
           pkgs.cargo
           pkgs.clippy
           pkgs.rust-analyzer
           pkgs.rustc
           pkgs.rustfmt
-          pkgs.taplo
         ];
 
         nativeBuildInputs = singleton pkgs.makeWrapper;

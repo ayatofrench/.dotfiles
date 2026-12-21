@@ -20,9 +20,13 @@ in
 
     modules = [
       self.nixosModules.default
+      self.nixosModules.fonts
       self.nixosModules.nushell
       self.nixosModules.helium
+      self.nixosModules.firefox
       self.nixosModules.moonlight
+      self.nixosModules.orfeus
+      self.nixosModules.steam
       self.nixosModules.fanctl
       self.nixosModules.ai
       self.nixosModules.direnv

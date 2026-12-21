@@ -171,3 +171,9 @@
   "Queue TEXT followed by a newline. Return the number of bytes queued."
   (check-type text string)
   (write-terminal target (concatenate 'string text (string #\Newline))))
+
+
+(defun lode-activate (context)
+  "Activate autolith-rex as an Autolith lode."
+  (declare (ignore context))
+  (lambda () nil))
