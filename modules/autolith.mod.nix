@@ -13,7 +13,7 @@
       packages = singleton inputs.autolith.packages.${system}.autolith;
 
       # XDG FILES
-      xdg.config.files."autolith/emacs/autolith.el".source = "${inputs.autolith}/emacs/autolith.el";
+      xdg.config.files."autolith/emacs/autolith.el".source = "${inputs.autolith}/lodes/emacs/autolith.el";
 
       xdg.config.files."autolith/init.lisp" = {
         clobber = true;
