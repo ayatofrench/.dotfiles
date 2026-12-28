@@ -3190,13 +3190,50 @@ Returns a plist suitable for display or programmatic inspection."
    :factory     #'claude-cli-provider-create
    :endpoint    "cli://claude"))
 
+(defun claude-cli--register-commands (&key source)
+  "Register Claude Code CLI interactive commands idempotently."
+  (let ((resolved-source (or source
+                             (and (boundp '*extension-registration-source*)
+                                  *extension-registration-source*)
+                             ':user)))
+    (register-application-command
+     (application-command-create
+      :definition-name   'claude-cli--status-command
+      :name              "claude-cli-status"
+      :aliases           '()
+      :argument          nil
+      :description       "show Claude Code CLI account, version, and pool status"
+      :tip               "shows the logged-in Claude subscription account, CLI version, warm process pool, and usage-credit guard."
+      :busy-behavior     ':inspect
+      :terminal-behavior ':shared
+      :help-topic        ':runtime
+      :help-order        20
+      :lambda-list       '()
+      :handler           #'claude-cli--status-command)
+     :source resolved-source)))
+
+(defun claude-cli--unregister-commands (&key source)
+  "Unregister Claude Code CLI interactive commands."
+  (let ((resolved-source (or source
+                             (and (boundp '*extension-registration-source*)
+                                  *extension-registration-source*)
+                             ':user)))
+    (when (fboundp 'unregister-application-command)
+      (unregister-application-command 'claude-cli--status-command
+                                      :source resolved-source))))
+
 (defun claude-cli-lode-activate (context)
   "Activate autolith-claude-cli as an Autolith lode."
   (declare (ignore context))
-  (claude-cli--register-provider)
-  (lambda ()
-    (when (fboundp 'unregister-provider)
-      (unregister-provider "claude-cli"))))
+  (let ((source (or (and (boundp '*extension-registration-source*)
+                         *extension-registration-source*)
+                    ':user)))
+    (claude-cli--register-provider)
+    (claude-cli--register-commands :source source)
+    (lambda ()
+      (claude-cli--unregister-commands :source source)
+      (when (fboundp 'unregister-provider)
+        (unregister-provider "claude-cli" :source source)))))
 
 (export 'claude-cli-lode-activate '#:autolith)
 
