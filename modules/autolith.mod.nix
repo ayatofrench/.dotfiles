@@ -25,6 +25,25 @@
               (when (probe-file bundle)
                 (setf dexador.backend.usocket:*ca-bundle* bundle)))
           ''}
+          ;; Accept trailing semicolons in Primary DA replies (e.g. Tern's CSI ?62;52;c)
+          ;; so TUI capability probing and mouse reporting initialize cleanly in Tern.
+          (when (and (find-package "CLINEDI")
+                     (find-class 'autolith::stream-terminal nil)
+                     (fboundp (find-symbol "TERMINAL--HANDLE-STATE-REPORT" "CLINEDI")))
+            (eval
+             `(defmethod ,(find-symbol "TERMINAL--HANDLE-STATE-REPORT" "CLINEDI") :around
+                  ((terminal autolith::stream-terminal) body &key defer-barrier-p)
+                (let* ((length     (if (stringp body) (length body) 0))
+                       (normalized (if (and (>= length 3)
+                                            (char= (char body 0) #\?)
+                                            (char= (char body (1- length)) #\c)
+                                            (char= (char body (- length 2)) #\;))
+                                       (concatenate 'string
+                                                    (string-right-trim ";" (subseq body 0 (1- length)))
+                                                    "c")
+                                       body)))
+                  (call-next-method terminal normalized :defer-barrier-p defer-barrier-p)))))
+
           (when (fboundp 'autolith::declare-lode)
             (let ((autolith-root (namestring (asdf:system-source-directory "autolith")))
                   (home (user-homedir-pathname)))
