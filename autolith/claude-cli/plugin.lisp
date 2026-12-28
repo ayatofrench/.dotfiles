@@ -3148,19 +3148,17 @@ Returns a plist suitable for display or programmatic inspection."
                                            :plain)
                                        (format nil "~A~%" value)))))))
 
-(define-application-command claude-cli--status-command
-    (:name              "claude-cli-status"
-     :help-topic        :runtime
-     :help-order        20
-     :argument          nil
-     :description       "show Claude Code CLI account, version, and pool status"
-     :tip               "shows the logged-in Claude subscription account, CLI version, warm process pool, and usage-credit guard."
-     :busy-behavior     :inspect
-     :terminal-behavior :shared)
-    (application)
+(defun claude-cli--status-command (application)
+  "Interactive command handler for `(claude-cli-status)`."
   (let ((info (claude-cli-status-info)))
     (application-present application (claude-cli--status-entry info))
     (values ':continue info)))
+
+(defun claude-cli-status ()
+  "Return Claude Code CLI account, version, and pool status."
+  (claude-cli-status-info))
+
+(export 'claude-cli-status '#:autolith)
 
 (defun claude-cli-provider-create (configuration &key reasoning-summaries-p)
   "Create the Claude Code CLI provider for CONFIGURATION."
