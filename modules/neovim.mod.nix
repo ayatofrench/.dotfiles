@@ -4,7 +4,13 @@
   flake.homeModules.neovim =
     { lib, pkgs, ... }:
     let
+      inherit (builtins) path;
       inherit (lib.lists) singleton;
+
+      nvimConfig = path {
+        name = "nvim-config";
+        path = ../nvim;
+      };
 
       treesitter = pkgs.vimPlugins.nvim-treesitter.withPlugins (
         p: [
@@ -57,8 +63,8 @@
       # XDG FILES
       # Link subpaths individually so ~/.config/nvim remains writable for
       # Neovim 0.13's built-in `vim.pack` lockfile (nvim-pack-lock.json).
-      xdg.config.files."nvim/init.lua".source = ../nvim/init.lua;
-      xdg.config.files."nvim/lua".source = ../nvim/lua;
-      xdg.config.files."nvim/lsp".source = ../nvim/lsp;
+      xdg.config.files."nvim/init.lua".source = "${nvimConfig}/init.lua";
+      xdg.config.files."nvim/lua".source = "${nvimConfig}/lua";
+      xdg.config.files."nvim/lsp".source = "${nvimConfig}/lsp";
     };
 }
