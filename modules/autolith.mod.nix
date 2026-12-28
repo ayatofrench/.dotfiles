@@ -15,16 +15,10 @@
       # XDG FILES
       xdg.config.files."autolith/emacs/autolith.el".source = "${inputs.autolith}/lodes/emacs/autolith.el";
 
-      xdg.config.files."autolith/init.lisp" = {
+      xdg.config.files."autolith/tui.lisp" = {
         clobber = true;
         text = /* lisp */ ''
           ;;; Managed by Nix (modules/autolith.mod.nix)
-          ${optionalString isDarwin /* lisp */ ''
-            ;; Use the macOS Keychain export for Dexador's TLS verification.
-            (let ((bundle "/etc/nix/macos-keychain.crt"))
-              (when (probe-file bundle)
-                (setf dexador.backend.usocket:*ca-bundle* bundle)))
-          ''}
           ;; Accept trailing semicolons in Primary DA replies (e.g. Tern's CSI ?62;52;c)
           ;; so TUI capability probing and mouse reporting initialize cleanly in Tern.
           (when (and (find-package "CLINEDI")
@@ -43,7 +37,19 @@
                                                     "c")
                                        body)))
                   (call-next-method terminal normalized :defer-barrier-p defer-barrier-p)))))
+        '';
+      };
 
+      xdg.config.files."autolith/init.lisp" = {
+        clobber = true;
+        text = /* lisp */ ''
+          ;;; Managed by Nix (modules/autolith.mod.nix)
+          ${optionalString isDarwin /* lisp */ ''
+            ;; Use the macOS Keychain export for Dexador's TLS verification.
+            (let ((bundle "/etc/nix/macos-keychain.crt"))
+              (when (probe-file bundle)
+                (setf dexador.backend.usocket:*ca-bundle* bundle)))
+          ''}
           (when (fboundp 'autolith::declare-lode)
             (let ((autolith-root (namestring (asdf:system-source-directory "autolith")))
                   (home (user-homedir-pathname)))
