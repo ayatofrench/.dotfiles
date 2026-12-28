@@ -3,7 +3,7 @@
   :version              "0.1.0"
   :defsystem-depends-on ("autolith-asdf")
   :class                "autolith-asdf:system"
-  :activate             "rex::lode-activate"
+  :activate             "rex:lode-activate"
   :serial               t
   :depends-on           ("autolith"
                          "yason")

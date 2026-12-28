@@ -3190,12 +3190,14 @@ Returns a plist suitable for display or programmatic inspection."
    :factory     #'claude-cli-provider-create
    :endpoint    "cli://claude"))
 
-(defun claude-cli--lode-activate (context)
+(defun claude-cli-lode-activate (context)
   "Activate autolith-claude-cli as an Autolith lode."
   (declare (ignore context))
   (claude-cli--register-provider)
   (lambda ()
     (when (fboundp 'unregister-provider)
       (unregister-provider "claude-cli"))))
+
+(export 'claude-cli-lode-activate '#:autolith)
 
 (claude-cli--register-provider)

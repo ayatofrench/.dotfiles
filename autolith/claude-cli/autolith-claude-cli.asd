@@ -3,7 +3,7 @@
   :version              "0.1.0"
   :defsystem-depends-on ("autolith-asdf")
   :class                "autolith-asdf:system"
-  :activate             "autolith::claude-cli--lode-activate"
+  :activate             "autolith:claude-cli-lode-activate"
   :serial               t
   :depends-on           ("autolith"
                          "bordeaux-threads"

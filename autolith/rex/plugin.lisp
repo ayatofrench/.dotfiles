@@ -12,7 +12,8 @@
            #:list-sessions #:session #:session-id #:session-label #:session-view
            #:terminal-target #:make-terminal-target #:terminal-session-id #:terminal-block-id
            #:current-terminal #:open-window #:close-window
-           #:read-terminal #:write-terminal #:write-line))
+           #:read-terminal #:write-terminal #:write-line
+           #:lode-activate))
 
 (in-package #:rex)
 
